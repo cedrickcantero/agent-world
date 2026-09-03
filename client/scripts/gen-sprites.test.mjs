@@ -1,0 +1,11 @@
+import { PNG } from 'pngjs';
+import { readFileSync } from 'node:fs';
+import assert from 'node:assert/strict';
+const s = PNG.sync.read(readFileSync(new URL('../public/sprites.png', import.meta.url)));
+assert.equal(s.width, 16 * 12); assert.equal(s.height, 24 * 9);
+const alphaAt = (x, y) => s.data[((s.width * y + x) << 2) + 3];
+assert.equal(alphaAt(8, 12), 255, 'body pixel of char 0 frame 0 is opaque');
+assert.equal(alphaAt(0, 0), 0, 'corner is transparent');
+const h = PNG.sync.read(readFileSync(new URL('../public/shelves.png', import.meta.url)));
+assert.equal(h.width, 64); assert.equal(h.height, 32);
+console.log('sprite sheets ok');

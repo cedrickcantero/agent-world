@@ -1,0 +1,341 @@
+import { describe, it, expect, afterEach, vi } from 'vitest';
+import { EventEmitter } from 'node:events';
+import { request } from 'node:http';
+import { mkdtemp, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import WebSocket from 'ws';
+import type { Agent, Note, Vault } from '@agent-world/shared';
+import type { Config } from '../src/config.js';
+import type { AgentController } from '../src/control/types.js';
+import { WorldStore } from '../src/world.js';
+import { startServer, shQuote } from '../src/ws.js';
+
+class FakeAgents extends EventEmitter { parseFailures = 0; list: Agent[] = []; agents() { return this.list; } }
+class FakeVault extends EventEmitter {
+  n: Note[] = []; v: Vault[] = [];
+  notes() { return this.n; }
+  links() { return []; }
+  vaults() { return this.v; }
+  async body(_id: string) { return null; }
+}
+
+const stubController = (): AgentController => ({
+  launch: vi.fn(async () => ({ sessionId: 'stub-1' })),
+  send: vi.fn(async () => {}),
+  respondToPermission: vi.fn(),
+  canMessage: () => false,
+  ownedIds: () => [],
+  stop: vi.fn(async () => {}),
+  stopAll: vi.fn(async () => {}),
+});
+
+let server: { close(): Promise<void>; port: number; controlToken: string } | null = null;
+afterEach(async () => { await server?.close(); server = null; });
+
+// Attaches a permanent listener up front and queues messages, so a message that arrives
+// before the next `nextMessage()` call (e.g. the snapshot sent right on connect) is not
+// silently dropped by a `once` listener registered too late.
+function messageQueue(ws: WebSocket) {
+  const queue: any[] = [];
+  const waiters: ((v: any) => void)[] = [];
+  ws.on('message', (data) => {
+    const parsed = JSON.parse(String(data));
+    if (waiters.length) waiters.shift()!(parsed); else queue.push(parsed);
+  });
+  return () => (queue.length ? Promise.resolve(queue.shift()) : new Promise<any>((resolve) => waiters.push(resolve)));
+}
+
+describe('startServer /ws', () => {
+  it('replies with an error and stays open for null, malformed json, and unknown message shapes, and still handles a valid message after', async () => {
+    const a = new FakeAgents();
+    const v = new FakeVault();
+    const store = new WorldStore(a as any, v as any);
+    server = await startServer({ port: 0 } as Config, store, v as any, stubController());
+
+    const ws = new WebSocket(`ws://127.0.0.1:${server.port}/ws`);
+    const nextMessage = messageQueue(ws);
+    await new Promise<void>((resolve, reject) => { ws.once('open', () => resolve()); ws.once('error', reject); });
+
+    const snapshot = await nextMessage();
+    expect(snapshot.type).toBe('snapshot');
+
+    ws.send('null');
+    const r1 = await nextMessage();
+    expect(r1.type).toBe('error');
+
+    ws.send('{not json');
+    const r2 = await nextMessage();
+    expect(r2.type).toBe('error');
+
+    ws.send(JSON.stringify({ type: 'nope' }));
+    const r3 = await nextMessage();
+    expect(r3.type).toBe('error');
+
+    expect(ws.readyState).toBe(WebSocket.OPEN);
+
+    ws.send(JSON.stringify({ type: 'note:get', id: 'x' }));
+    const r4 = await nextMessage();
+    expect(r4.type).toBe('error');
+    expect(r4.message).toContain('x');
+
+    ws.close();
+  });
+});
+
+// WebSockets are exempt from the same origin policy: without a check, any page the user happens to
+// browse while the server runs can open ws://127.0.0.1:4310/ws, take the snapshot (agent cwds, git
+// branches, tasks, transcript tails, every note id) and then read every note body by id. The
+// upgrade must therefore be same origin and loopback, while non-browser clients (which send no
+// Origin header at all, including the Playwright fixture client and this suite) still connect.
+describe('startServer /ws origin and host checks', () => {
+  async function boot() {
+    const a = new FakeAgents();
+    const v = new FakeVault();
+    const store = new WorldStore(a as any, v as any);
+    server = await startServer({ port: 0 } as Config, store, v as any, stubController());
+    return server.port;
+  }
+
+  function open(port: number, opts?: WebSocket.ClientOptions) {
+    return new Promise<WebSocket>((resolve, reject) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`, opts);
+      ws.once('open', () => resolve(ws));
+      ws.once('unexpected-response', (_req, res) => reject(new Error(`unexpected response ${res.statusCode}`)));
+      ws.once('error', reject);
+    });
+  }
+
+  function get(port: number, headers: Record<string, string>) {
+    return new Promise<number>((resolve, reject) => {
+      const req = request({ host: '127.0.0.1', port, path: '/', headers }, (res) => { res.resume(); resolve(res.statusCode ?? 0); });
+      req.on('error', reject);
+      req.end();
+    });
+  }
+
+  it('accepts an upgrade with no origin header', async () => {
+    const port = await boot();
+    const ws = await open(port);
+    expect(ws.readyState).toBe(WebSocket.OPEN);
+    ws.close();
+  });
+
+  it('accepts an upgrade from the vite dev origin', async () => {
+    const port = await boot();
+    const ws = await open(port, { origin: 'http://localhost:5173' });
+    expect(ws.readyState).toBe(WebSocket.OPEN);
+    ws.close();
+  });
+
+  it('rejects an upgrade from a cross-site origin with 403', async () => {
+    const port = await boot();
+    await expect(open(port, { origin: 'http://evil.example' })).rejects.toThrow(/403/);
+  });
+
+  it('rejects a request whose host header is not a loopback literal', async () => {
+    const port = await boot();
+    await expect(open(port, { headers: { host: 'evil.example' } })).rejects.toThrow(/403/);
+    expect(await get(port, { host: 'evil.example' })).toBe(403);
+    expect(await get(port, { host: `127.0.0.1:${port}` })).not.toBe(403);
+  });
+});
+
+// shQuote backs the agent:openTerminal script (cwd and sessionId get embedded in a generated
+// .command file), so a value that could break out of its quoting would let an agent's own cwd or
+// session id run arbitrary shell. This tests the escaping itself, not by invoking a real shell
+// (no execFile, no Terminal), but by independently applying POSIX single-quote semantics to
+// shQuote's output and checking it reconstructs the exact original value.
+describe('shQuote', () => {
+  // Undoes exactly what shQuote does: strip the wrapping quotes, then every '\'' run (close
+  // quote, escaped literal quote, reopen quote) folds back to a single quote character.
+  function posixUnquoteSingle(quoted: string): string {
+    expect(quoted.startsWith("'")).toBe(true);
+    expect(quoted.endsWith("'")).toBe(true);
+    return quoted.slice(1, -1).split(`'\\''`).join(`'`);
+  }
+
+  it('escapes a value with a single quote, a semicolon, and a subshell so it cannot break out of the quoting', () => {
+    const payload = `it's; rm -rf / ; $(echo pwned) \` echo also-pwned \``;
+    const quoted = shQuote(payload);
+
+    expect(posixUnquoteSingle(quoted)).toBe(payload);
+
+    // No bare single quote may appear inside the quoted run: every one is part of the fixed
+    // '\'' escape sequence. A leftover bare quote would mean quoting closed early and exposed
+    // the semicolon, $() or backtick to the shell as unquoted, live text.
+    const interior = quoted.slice(1, -1);
+    const withEscapesRemoved = interior.split(`'\\''`).join('');
+    expect(withEscapesRemoved.includes("'")).toBe(false);
+  });
+
+  it('round-trips values with no special characters unchanged', () => {
+    const payload = '/Users/me/Workspace/demo';
+    expect(posixUnquoteSingle(shQuote(payload))).toBe(payload);
+  });
+});
+
+// Phase 1 deliberately allowed a missing Origin so non-browser clients (this suite, the Playwright
+// fixture) still connect. Phase 2 put agent:launch behind the same socket, which turned that into
+// code execution for anything that can open a TCP connection to the port. The four control
+// messages therefore carry a per-run secret; the read-only messages deliberately do not, so the
+// suites and the fixture keep working unchanged.
+describe('startServer control-message secret', () => {
+  async function boot(over: Partial<Config> = {}) {
+    const a = new FakeAgents();
+    const v = new FakeVault();
+    const store = new WorldStore(a as any, v as any);
+    const controller = stubController();
+    server = await startServer({ port: 0, ...over } as Config, store, v as any, controller);
+    return { port: server.port, token: (server as any).controlToken as string, controller };
+  }
+
+  // The queue has to be attached before 'open' resolves: the server sends the snapshot the
+  // instant the socket opens, and a listener added afterwards can miss it.
+  async function openWs(port: number) {
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
+    const nextMessage = messageQueue(ws);
+    await new Promise<void>((resolve, reject) => { ws.once('open', () => resolve()); ws.once('error', reject); });
+    expect((await nextMessage()).type).toBe('snapshot');
+    return { ws, nextMessage };
+  }
+
+  function post(port: number, path: string, headers: Record<string, string> = {}) {
+    return new Promise<{ status: number; body: string }>((resolve, reject) => {
+      const req = request({ host: '127.0.0.1', port, path, method: 'POST', headers }, (res) => {
+        let body = '';
+        res.on('data', (c) => { body += c; });
+        res.on('end', () => resolve({ status: res.statusCode ?? 0, body }));
+      });
+      req.on('error', reject);
+      req.end();
+    });
+  }
+
+  it('rejects a control message with no secret and never calls the controller', async () => {
+    const { port, controller } = await boot();
+    const { ws, nextMessage } = await openWs(port);
+    ws.send(JSON.stringify({ type: 'agent:launch', cwd: process.cwd(), prompt: 'go', model: 'm', permissionMode: 'default' }));
+    const r = await nextMessage();
+    expect(r.type).toBe('error');
+    expect(r.message).toMatch(/token/i);
+    expect(controller.launch).not.toHaveBeenCalled();
+    ws.close();
+  });
+
+  it('rejects a control message carrying the wrong secret', async () => {
+    const { port, controller } = await boot();
+    const { ws, nextMessage } = await openWs(port);
+    ws.send(JSON.stringify({ type: 'agent:send', agentId: 'a', text: 'hi', token: 'not-the-token' }));
+    const r = await nextMessage();
+    expect(r.type).toBe('error');
+    expect(controller.send).not.toHaveBeenCalled();
+    ws.close();
+  });
+
+  it('accepts a control message carrying the correct secret', async () => {
+    const { port, token, controller } = await boot();
+    const { ws } = await openWs(port);
+    ws.send(JSON.stringify({ type: 'agent:permission', agentId: 'a', requestId: 'r1', decision: 'allow', token }));
+    await vi.waitFor(() => expect(controller.respondToPermission).toHaveBeenCalledWith('a', 'r1', 'allow'));
+    ws.close();
+  });
+
+  it('still answers a read-only message with no secret, so the suites and the fixture keep working', async () => {
+    const { port } = await boot();
+    const { ws, nextMessage } = await openWs(port);
+    ws.send(JSON.stringify({ type: 'note:get', id: 'x' }));
+    const r = await nextMessage();
+    // The FakeVault has no bodies, so "unknown note" is the handler running, not the guard.
+    expect(r.type).toBe('error');
+    expect(r.message).toContain('unknown note');
+    ws.close();
+  });
+
+  it('hands the secret to a same-origin POST and refuses one with no Origin header', async () => {
+    const { port, token } = await boot();
+    const ok = await post(port, '/control-token', { origin: `http://127.0.0.1:${port}` });
+    expect(ok.status).toBe(200);
+    expect(JSON.parse(ok.body).token).toBe(token);
+
+    const anonymous = await post(port, '/control-token');
+    expect(anonymous.status).toBe(403);
+
+    const crossSite = await post(port, '/control-token', { origin: 'http://evil.example' });
+    expect(crossSite.status).toBe(403);
+  });
+});
+
+// Which mode the server is in is an explicit decision (AGENT_WORLD_ENV, default development), not
+// an inference from whether a build happens to be sitting in client/dist: inferring it meant a
+// single `npm run build` permanently stopped the dev client from connecting.
+describe('startServer dev origin trust', () => {
+  async function boot(over: Partial<Config> = {}) {
+    const a = new FakeAgents();
+    const v = new FakeVault();
+    const store = new WorldStore(a as any, v as any);
+    server = await startServer({ port: 0, mode: 'development', ...over } as Config, store, v as any, stubController());
+    return server.port;
+  }
+
+  async function builtClient() {
+    const dist = await mkdtemp(join(tmpdir(), 'dist-'));
+    await writeFile(join(dist, 'index.html'), '<!doctype html><title>built</title>');
+    return dist;
+  }
+
+  function open(port: number, opts?: WebSocket.ClientOptions) {
+    return new Promise<WebSocket>((resolve, reject) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`, opts);
+      ws.once('open', () => resolve(ws));
+      ws.once('unexpected-response', (_req, res) => reject(new Error(`unexpected response ${res.statusCode}`)));
+      ws.once('error', reject);
+    });
+  }
+
+  // The regression this pins: a leftover build must not change how the dev client is treated.
+  it('trusts the vite dev origin in the default mode even when a build exists', async () => {
+    const port = await boot({ clientDist: await builtClient() });
+    const ws = await open(port, { origin: 'http://localhost:5173' });
+    expect(ws.readyState).toBe(WebSocket.OPEN);
+    ws.close();
+  });
+
+  it('refuses the vite dev origin when the mode is explicitly production', async () => {
+    const port = await boot({ mode: 'production', clientDist: await builtClient() });
+    await expect(open(port, { origin: 'http://localhost:5173' })).rejects.toThrow(/403/);
+    const ws = await open(port, { origin: `http://127.0.0.1:${port}` });
+    expect(ws.readyState).toBe(WebSocket.OPEN);
+    ws.close();
+  });
+
+  it('still serves the built client in production mode', async () => {
+    const port = await boot({ mode: 'production', clientDist: await builtClient() });
+    const body = await new Promise<string>((resolve, reject) => {
+      const req = request({ host: '127.0.0.1', port, path: '/', headers: { host: `127.0.0.1:${port}` } }, (res) => {
+        let out = '';
+        res.on('data', (c) => { out += c; });
+        res.on('end', () => resolve(out));
+      });
+      req.on('error', reject);
+      req.end();
+    });
+    expect(body).toContain('<title>built</title>');
+  });
+
+  // The served page still has to be able to fetch the token, with the static plugin mounted at the
+  // same prefix, and the dev origin still must not.
+  it('still serves the control token to the page it serves, and not to the dev origin', async () => {
+    const port = await boot({ mode: 'production', clientDist: await builtClient() });
+    const post = (origin: string) => new Promise<number>((resolve, reject) => {
+      const req = request({ host: '127.0.0.1', port, path: '/control-token', method: 'POST', headers: { origin } }, (res) => {
+        res.resume();
+        resolve(res.statusCode ?? 0);
+      });
+      req.on('error', reject);
+      req.end();
+    });
+    expect(await post(`http://127.0.0.1:${port}`)).toBe(200);
+    expect(await post('http://localhost:5173')).toBe(403);
+  });
+});

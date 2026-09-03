@@ -1,0 +1,99 @@
+import { describe, it, expect } from 'vitest';
+import type { Agent, Desk, Note, WorldState } from '@agent-world/shared';
+import { Store } from './store.js';
+
+const agent = (id: string): Agent => ({ id, kind: 'session', name: id, project: 'p', cwd: '/p', startedAt: 0, lastActivityAt: 0, status: 'working', tail: [], tasks: [], messageable: false, owned: false, spriteIndex: 0, position: { x: 1, y: 1 } });
+const note = (id: string): Note => ({ id, vaultId: 'V', title: id, folder: '', relPath: `${id}.md`, frontmatter: {}, position: { x: 1, y: 1 } });
+const desk = (path: string): Desk => ({ id: path, name: path.split('/').pop()!, path, position: { x: 1, y: 1 } });
+const snapshot = (): WorldState => ({ agents: [agent('a')], notes: [note('V/n')], vaults: [{ id: 'V', name: 'V', path: '/v', noteCount: 1 }], links: [], desks: [], parseFailures: 0, map: { width: 51, height: 20, dividerX: 23 } });
+
+describe('Store', () => {
+  it('replaces state on snapshot and emits', () => {
+    const s = new Store();
+    const events: string[] = [];
+    s.on((e) => events.push(e.type));
+    s.apply({ type: 'snapshot', state: snapshot() });
+    expect(s.agent('a')).toBeDefined();
+    expect(events).toEqual(['snapshot']);
+  });
+  it('upserts, tails (capped at 30), and removes agents', () => {
+    const s = new Store();
+    s.apply({ type: 'snapshot', state: snapshot() });
+    s.apply({ type: 'agent:upsert', agent: { ...agent('a'), status: 'waiting' } });
+    expect(s.agent('a')!.status).toBe('waiting');
+    s.apply({ type: 'agent:upsert', agent: agent('b') });
+    expect(s.state.agents).toHaveLength(2);
+    for (let i = 0; i < 35; i++) s.apply({ type: 'agent:tail', id: 'a', lines: [{ kind: 'text', text: String(i), at: i }] });
+    expect(s.agent('a')!.tail).toHaveLength(30);
+    expect(s.agent('a')!.tail[29].text).toBe('34');
+    s.apply({ type: 'agent:remove', id: 'a' });
+    expect(s.agent('a')).toBeUndefined();
+  });
+  it('applies note upserts with links and vaults, and map messages', () => {
+    const s = new Store();
+    s.apply({ type: 'snapshot', state: snapshot() });
+    s.apply({ type: 'note:upsert', note: note('V/m'), links: [{ from: 'V/m', to: 'V/n', resolved: true }], vaults: [{ id: 'V', name: 'V', path: '/v', noteCount: 2 }] });
+    expect(s.state.notes).toHaveLength(2);
+    expect(s.state.links).toHaveLength(1);
+    expect(s.state.vaults[0].noteCount).toBe(2);
+    s.apply({ type: 'map', map: { width: 60, height: 30, dividerX: 23 }, agents: [agent('z')], notes: [], desks: [], links: [], vaults: [], parseFailures: 0 });
+    expect(s.state.map.width).toBe(60);
+    expect(s.state.agents.map((a) => a.id)).toEqual(['z']);
+    expect(s.state.notes).toEqual([]);
+  });
+
+  // Desks are project scenery, carried the same way agents/notes are: present on the initial
+  // snapshot, and replaced wholesale by a map message (see the parseFailures test above for why
+  // map has to carry everything rather than only what changed).
+  it('populates desks from a snapshot, and replaces them on a map message', () => {
+    const s = new Store();
+    s.apply({ type: 'snapshot', state: { ...snapshot(), desks: [desk('/w/p1')] } });
+    expect(s.state.desks).toEqual([desk('/w/p1')]);
+    s.apply({ type: 'map', map: { width: 60, height: 30, dividerX: 23 }, agents: [], notes: [], desks: [desk('/w/p2')], links: [], vaults: [], parseFailures: 0 });
+    expect(s.state.desks).toEqual([desk('/w/p2')]);
+  });
+
+  // A note is laid out in title order, so adding or removing one usually moves a sibling and the
+  // server sends `map` rather than a note delta. If map does not carry the graph, a new note shows
+  // "no links", links to a deleted note stay as dead buttons, the per-vault counts never move, and
+  // parse failures stay at whatever the first snapshot said until a reload.
+  it('applies links, vaults and parseFailures from a map message', () => {
+    const s = new Store();
+    s.apply({ type: 'snapshot', state: snapshot() });
+    s.apply({
+      type: 'map',
+      map: { width: 60, height: 30, dividerX: 23 },
+      agents: [agent('a')],
+      notes: [note('V/n'), note('V/o')],
+      desks: [],
+      links: [{ from: 'V/o', to: 'V/n', resolved: true }],
+      vaults: [{ id: 'V', name: 'V', path: '/v', noteCount: 2 }],
+      parseFailures: 4,
+    });
+    expect(s.state.links).toEqual([{ from: 'V/o', to: 'V/n', resolved: true }]);
+    expect(s.state.vaults[0].noteCount).toBe(2);
+    expect(s.state.parseFailures).toBe(4);
+  });
+  it('forwards agent:permission, agent:permission:resolved and agent:launched as store events', () => {
+    const s = new Store();
+    const events: any[] = [];
+    s.on((e) => events.push(e));
+    s.apply({ type: 'agent:permission', agentId: 'a', requestId: 'r1', tool: 'Bash', input: { command: 'ls' } });
+    s.apply({ type: 'agent:permission:resolved', agentId: 'a', requestId: 'r1' });
+    s.apply({ type: 'agent:launched', agentId: 'b' });
+    expect(events).toEqual([
+      { type: 'agent:permission', agentId: 'a', requestId: 'r1', tool: 'Bash', input: { command: 'ls' } },
+      { type: 'agent:permission:resolved', agentId: 'a', requestId: 'r1' },
+      { type: 'agent:launched', agentId: 'b' },
+    ]);
+  });
+
+  it('tracks connection state', () => {
+    const s = new Store();
+    const events: any[] = [];
+    s.on((e) => events.push(e));
+    s.setConnected(true);
+    expect(s.connected).toBe(true);
+    expect(events[0]).toEqual({ type: 'connection', connected: true });
+  });
+});

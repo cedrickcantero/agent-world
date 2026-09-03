@@ -1,0 +1,299 @@
+# Agent World
+
+Walk around a dark map where every live Claude Code session and subagent is a pixel character, and every Obsidian vault is a wing of a library.
+
+## If it will not start
+
+**`port 4310 is already in use`** or **`Port 5173 is in use`**: a server from an earlier session is
+still running. Both are deliberately strict rather than sliding to another port, because the
+client's WebSocket origin is only trusted on the configured dev port. A client that quietly moved
+to 5174 would load fine and then never connect, which is far harder to diagnose than a refusal to
+start.
+
+Find and stop the old processes:
+
+    lsof -nP -iTCP:4310 -sTCP:LISTEN
+    lsof -nP -iTCP:5173 -sTCP:LISTEN
+
+Or run this instance somewhere else, telling both halves about it:
+
+    PORT=4311 DEV_CLIENT_PORT=5175 npm run dev
+
+## Node version
+
+This project pins Node 24 in `.nvmrc`, and `package.json` declares `"engines": { "node": ">=20.19" }`.
+
+The floor is not arbitrary. Vite 8's bundler calls `util.styleText` with an array of styles, which
+Node rejects before 20.19. On an older Node the dev server dies at startup with
+`TypeError [ERR_INVALID_ARG_VALUE]: The argument 'format' must be one of ...  Received [ 'underline', 'gray' ]`,
+which looks like a project bug but is purely a Node version mismatch.
+
+If your shell runs a bare `nvm use`, it walks up from the working directory for the nearest
+`.nvmrc`, so without the one in this repo it can pick up a home directory pin instead. Running
+`nvm use` inside this project now selects the right version.
+
+## Run
+
+    npm install
+    npm run sprites --workspace client   # regenerates public/sprites.png and shelves.png
+    npm run dev                          # server on 127.0.0.1:4310, client on localhost:5173
+
+Open http://localhost:5173. WASD or arrows move, scroll zooms, E opens the nearest agent or note, Esc closes.
+Movement and those shortcuts are ignored while a text field has focus, so typing a prompt or a
+message never walks the avatar or opens a panel, and arrow keys move the caret.
+
+Production: `npm run build` then `AGENT_WORLD_ENV=production npm start --workspace server` serves the
+built client at http://127.0.0.1:4310. The mode is that variable and nothing else: it defaults to
+development, so building the client never changes how a later `npm run dev` behaves.
+
+## Launching an agent
+
+The "+ launch agent" button in the top bar opens a form for a working directory, a prompt, a
+model, and a permission mode. Submitting sends `agent:launch` over the websocket; the server
+validates that the directory exists and that `prompt`/`model` are strings, starts the agent
+through the Claude Agent SDK, and broadcasts `agent:launched` with its session id once the SDK
+reports one. The new agent then shows up in the world the same way any other live session does,
+through the normal transcript watcher.
+
+Every agent the GUI launches inherits `CLAUDE_CONFIG_DIR`, set to the server's own `claudeHome`
+(the `CLAUDE_HOME` config value below), not left to default. Without it the SDK subprocess writes
+its transcript under `~/.claude` instead, the watcher (which reads from `claudeHome`) never sees
+it, and the agent never appears on the map even though it is running. Credentials are not part of
+this: the SDK subprocess reads them itself from the macOS keychain entry `Claude Code-credentials`,
+so the server never touches or requires an API key.
+
+### Permission modes
+
+The launch form offers exactly three permission modes:
+
+- `default` - ask before every tool use
+- `acceptEdits` - auto-accept file edits, still ask for everything else
+- `plan` - plan only, no tool execution
+
+Those descriptions are literally true here because the server launches every agent with
+`settingSources: []`. With that option omitted the SDK loads every settings source, including
+`.claude/settings.json` and `.claude/settings.local.json` in whatever directory was typed into the
+launch form: a single `permissions.allow` rule there means `canUseTool` is never called for that
+tool, so no prompt appears and `default` silently stops asking. Empty makes the mode chosen in the
+GUI the whole policy. The trade is deliberate: an agent launched from Agent World does not pick up
+the project's own hooks, MCP servers or allow rules, so it can ask about things the same prompt run
+in a terminal would not.
+
+An approval prompt shows the full tool name (never the shortened form the speech bubble uses, so an
+MCP tool named `Bash` cannot pass for the built in one) plus whatever the SDK itself said about the
+request: its rendered prompt sentence, its description, the path that triggered it, and the reason
+it fired. When the SDK sends none of that, the prompt falls back to a summary reconstructed from
+the tool input. A count of outstanding approvals sits in the top bar and jumps to the oldest one,
+so a request cannot go unnoticed just because its agent's panel is closed.
+
+`bypassPermissions` is deliberately never offered, in the form or anywhere else in the GUI. That
+mode disables the SDK's `canUseTool` callback entirely, so an agent launched with it would run with
+no approval gate at all while the panel kept showing an Allow/Deny surface that no longer means
+anything. Once launched, a tool call under any of the three offered modes that still requires
+approval is a server-sent `agent:permission` message (agent id, request id, tool name, input) and
+renders in that agent's panel with Allow and Deny buttons. Clicking one sends a client `agent:permission`
+back (same request id, plus the decision); the server resolves the SDK's pending call and broadcasts
+`agent:permission:resolved`. An unanswered request is denied automatically after `PERMISSION_TIMEOUT`
+(see below), so a prompt nobody answers cannot leave the agent stuck waiting forever.
+
+## Messaging an agent
+
+An agent's panel shows a message box whenever `agent.messageable` is true, for either kind of
+agent this GUI knows about:
+
+- An **owned** agent (this server launched it through the Claude Agent SDK): a client
+  `agent:send` pushes the text onto that agent's own SDK message queue, the same path phase 2
+  used before messaging existed for anything else.
+- An **external** agent (a live Claude Code session this server did not launch, discovered from
+  the session registry): `agent:send` instead writes a single newline terminated JSON frame,
+  `{"type":"user","message":{"role":"user","content":text}}`, directly onto that session's inbox
+  unix socket, then waits `SOCKET_HALF_CLOSE_MS` (default 150ms) before half closing the
+  connection. No `session_id` is sent, and no auth line is sent either: on macOS and Linux the
+  socket's own file permissions are the only access control Claude Code applies here, so there is
+  nothing to authenticate and no `.key` file is ever read.
+
+Delivery to an external session is **fire and forget**. The far end never writes anything back on
+that connection, so a successful send only means the frame was handed to the kernel, never that
+the session actually read it. The panel therefore claims nothing about delivery: the box keeps
+what you typed until the server answers that it handed the text to the agent, and clearing the box
+is the whole of the confirmation. A send that fails says so in a toast that names the agent, and
+your text stays in the box. When it lands, the recipient
+session does not see the raw text: Claude Code itself wraps it as an incoming message from another
+session before it reaches the transcript, so the text a teammate reads is not exactly the text you
+typed.
+
+This socket protocol is **not a documented, stable Claude Code interface**. It is the same
+mechanism the CLI's own cross-session messaging feature uses internally, reverse engineered enough
+to send one frame, and it sits behind a flag Anthropic controls server side that can be switched
+off with no notice. For that reason, the "open in terminal" button (which shells out to
+`claude --resume <sessionId>` in a new Terminal.app window, see `agent:openTerminal` below) stays
+available for every external agent, even one that is currently messageable: it renders as a
+smaller link beneath the message box rather than only appearing once sending has already started
+failing. An owned agent never shows that button while messageable, since resuming an
+SDK-launched session in a terminal is not a meaningful action. The terminal path is the stable
+one; the socket path is a convenience that can disappear.
+
+A missing, refusing, or erroring socket makes that agent not messageable (`canMessage` returns
+false); an agent whose session ended or whose socket was never published is an ordinary, expected
+state, not an error. A missing socket is known from a stat. A refusing one cannot be: a unix
+socket file outlives the process that bound it, so a session that was killed abruptly leaves a
+path that still stats as a socket. The server never probes by connecting (that would mean a
+connection per agent per poll into sessions you are working in), so the evidence is the refusal
+itself: a connect that is refused is remembered against that socket file, `canMessage` turns false
+for it, and the message box is replaced by the "open in terminal" button on the next poll. A
+restarted session unlinks the stale path and binds a new socket there, which clears the memory of
+the refusal.
+
+The path itself is validated where it is read (`server/src/claude/registry.ts`), not where it is
+used: it must be absolute and its basename must be `<pid>.sock` for the pid the same registry entry
+names, and the entry's `procStart` must match the process's real start time, so a reused pid cannot
+pass a dead session's socket path on. A path the registry does not state is never guessed.
+
+Every one of those checks decides one thing only: whether the socket path survives. None of them
+can remove a session from the world. `procStart` is an undocumented string whose timezone, locale
+and format are nobody's contract, and session discovery is the core of what this tool does, so
+discovery stays on the pid probe alone exactly as it was before messaging existed. A session that
+fails any of these checks is still discovered, still shows its transcript and tasks, and still
+offers "open in terminal"; it is simply not messageable, and the server says so once on stderr,
+naming the session and the reason, rather than once per poll or not at all. Every one of the checks
+reports that way, including the path ones. The socket path is not part of the `Agent` sent to clients: the read-only half of the
+websocket needs no control token, and the inbox paths of your live sessions have no business
+being published there.
+
+`agent:openTerminal` (agent id) is one of the four token gated control messages (see Security,
+below). The server writes a small `.command` script that `cd`s into the agent's working directory
+and runs `claude --resume <sessionId>`, then opens it with Terminal.app.
+
+## Projects on the floor
+
+Set `PROJECT_DIRS` to one or more workspace roots (colon separated, the same shape as `PATH`) and
+every directory one level down becomes a desk on the floor: a quiet marker with the project's
+folder name beneath it. Point it at wherever your projects live and the floor becomes a map of
+every one of them, not only the ones that happen to have a live session running right now.
+
+    PROJECT_DIRS=~/Desktop/Workspace npm run dev
+
+A session whose working directory matches one of those project paths sits at that project's desk
+instead of getting a separate slot on the floor, so a glance at the floor tells you which projects
+are active and which are empty. A desk with a session sitting at it dims its own label, so the
+character's name is what you read, not the desk under it. A desk is scenery only: it never enters
+the proximity search, pressing E near one does nothing, and it opens no panel.
+
+Two terminals open in the same repository is ordinary, so a desk seats more than one session: the
+first sits at the desk itself and every later one fans off it, each with its own subagents
+underneath, so all of them stay separately visible and separately reachable.
+
+The scan reads one level below each root and skips `node_modules`, `dist` and `build`. If a root
+yields more directories than a workspace root plausibly holds, it says so once and still draws
+them: pointing `PROJECT_DIRS` at a repository rather than at the directory the repositories live
+in is the usual reason. Both the root and each project directory are resolved through symlinks,
+and a session's `cwd` is resolved the same way before it is matched, because a process reports its
+physical working directory. Matching ignores a trailing separator, and ignores case on macOS and
+Windows, whose filesystems do; on Linux case is significant, as it is there.
+
+The scan happens once, at server startup. A project directory created after the server is already
+running does not get a desk until the server is restarted.
+
+Project paths always come from `PROJECT_DIRS` itself, read directly off the filesystem, or from a
+live session's own `cwd` exactly as the session registry states it. They are never guessed from
+the encoded directory names Claude Code uses under `$CLAUDE_HOME/projects` (every `/` replaced
+with `-`): that encoding is lossy and cannot be reliably turned back into a real path.
+
+## Library legibility
+
+At real scale, a couple hundred notes and a couple thousand wikilinks in one vault, showing every
+note name and every link line at once is unreadable. Names and links are thinned out separately,
+because a distance alone cannot do both jobs.
+
+A wikilink line draws only while both of the notes it joins are within the library focus radius of
+the avatar, so what you see is the neighbourhood you are standing in rather than every distant
+note a nearby hub happens to mention.
+
+Note names are not distance gated at all. A fixed number of them show at once: the shelf you are
+currently highlighting, the note in the open panel, and the nearest others up to that count, so
+the nearest few names always show however far away they are and a dense row can never smear into
+itself however tightly packed it is. Real note titles are sentences, not short ids, so any radius
+wide enough to show more than about two names in a crowded row already overlaps them.
+
+Neither rule changes what exists: the note, the world and any panel already open on it are
+untouched, and only what is drawn on the floor changes. Folder labels and vault signs are subject
+to neither, since they are the map itself and stay visible however far the avatar is. A folder
+label is shortened to fit, and carries its full path as a hover tooltip; a desk label carries the
+project's full path the same way, which is what tells two projects with the same directory name
+under different roots apart.
+
+## Configuration (environment variables)
+
+| Variable | Default | Meaning |
+|---|---|---|
+| CLAUDE_HOME | ~/.claude-personal | Claude Code data root; also set as `CLAUDE_CONFIG_DIR` for every agent the GUI launches |
+| OBSIDIAN_REGISTRY | ~/Library/Application Support/obsidian/obsidian.json | vault list |
+| VAULT_DIRS | unset | colon-separated vault paths, overrides the registry |
+| PROJECT_DIRS | unset | colon-separated workspace roots; every directory one level down becomes a desk on the floor (see Projects on the floor, above) |
+| PORT | 4310 | server port |
+| POLL_MS | 1000 | transcript poll interval |
+| LIVE_WINDOW | 300000 | ms of quiet before a transcript-only session is dropped |
+| IDLE_AFTER | 120000 | ms of quiet before an agent shows idle |
+| SUBAGENT_GRACE | 60000 | ms after a subagent ends its turn before it shows done |
+| AGENT_WORLD_ENV | development | `production` serves the built client from `client/dist` and drops the dev origin; anything else is development |
+| DEV_CLIENT_PORT | 5173 | Vite dev server port; its origin is accepted by the websocket check in development |
+| PERMISSION_TIMEOUT | 600000 | ms an agent's tool-approval request waits before it is denied automatically |
+| SOCKET_HALF_CLOSE_MS | 150 | ms between writing a message frame into an external session's inbox socket and half closing the connection; raise it if messages are intermittently lost |
+
+## Security
+
+The server binds to `127.0.0.1` only and accepts requests whose `Host` is a loopback literal.
+`/ws` is upgraded for a request with no `Origin` header (a non-browser client) or an `Origin` on
+`localhost`/`127.0.0.1` at either the server port or, in development, `DEV_CLIENT_PORT`. Anything
+else gets a 403. Set `DEV_CLIENT_PORT` if Vite picks a different port than 5173, or the browser will
+not be able to connect in dev.
+
+What that origin check actually buys: a page on some site the user happens to be browsing cannot
+open a websocket to this server, because its origin matches neither port. That holds in both modes.
+Production not naming `DEV_CLIENT_PORT` is tidiness, not a second line of defence: a hostile page
+served from `localhost:5173` would mean something on this machine is already running code, and at
+that point the origin check is not what is protecting anything.
+
+Allowing a missing `Origin` is what keeps non-browser clients (this repo's test suites, the
+Playwright fixture, curl) working, and in phase 1 that only exposed reads. Launching an agent is
+code execution as this user, in any directory, so the four control messages `agent:launch`,
+`agent:send`, `agent:permission` and `agent:openTerminal` additionally require a token generated
+once per server run. The page fetches it with `POST /control-token`, which does require a present,
+allowed `Origin` (a browser omits `Origin` on a same-origin GET, which is why it is a POST) and the
+same loopback `Host`. A control message with a missing or wrong token is refused and nothing runs.
+Read-only messages are unchanged and need no token.
+
+What that does and does not protect:
+
+- It does stop a process that merely opens a socket to the port and speaks the protocol from
+  launching an agent, sending it text, or answering its permission prompts. Permission decisions
+  are broadcast to every client, so before this a local process could have approved its own
+  requests.
+- It does not stop a local process that can make HTTP requests to the same port. Such a process can
+  send an `Origin` header of its own choosing and read the token from `/control-token`, exactly as
+  the page does. Closing that would mean refusing a missing `Origin` outright, which would lock out
+  the test suites and the fixture.
+- The real boundary is the loopback bind and the OS user account: anything running as you, on this
+  machine, can already run whatever it likes. Do not run this server on a machine where you do not
+  trust every local process, and do not expose the port.
+
+Nothing is authenticated beyond that. There is no login, the token is not persisted, and it changes
+every time the server restarts (the page refetches it on every reconnect).
+
+## Tests
+
+    npm test          # server and client unit tests
+    npm run e2e       # Playwright smoke test against a fixture server
+
+The Playwright suite runs against `client/e2e/fixtureServer.ts`, a bare websocket server that
+speaks the same `ServerMessage`/`ClientMessage` shapes as the real one but never spawns an agent.
+Alongside walking the map and reading a note, it covers launching (open the panel, fill it in,
+submit, and check the outbound `agent:launch` is well formed, carrying the control token the fixture
+handed out) and the permission prompt (receive an `agent:permission`, see Allow/Deny in the agent
+panel, click Allow, and check the outbound decision).
+No test in this repo spawns a real Claude Code agent or makes a network call; that check is done by
+hand, launching the real app against a scratch directory.
+
+## Sprites
+
+`client/public/sprites.png` is generated pixel art: 9 characters x 12 frames of 16 x 24 px. Column = direction * 3 + frame (down, left, right, up; frame 1 is standing). Row 8 is the player. Drop in any CC0 sheet cut to the same grid to restyle.

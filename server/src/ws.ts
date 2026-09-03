@@ -1,0 +1,220 @@
+import Fastify from 'fastify';
+import websocket from '@fastify/websocket';
+import fastifyStatic from '@fastify/static';
+import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { stat, unlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { WebSocket } from 'ws';
+import type { ClientMessage, ServerMessage } from '@agent-world/shared';
+import { allowedOrigins, isLoopbackHost, type Config } from './config.js';
+import type { WorldStore } from './world.js';
+import type { VaultTracker } from './vault/vaultTracker.js';
+import { SendFailure, type AgentController } from './control/types.js';
+import { writeOwned, readOwned } from './control/owned.js';
+
+/** What to tell a person about a failed send. A SendFailure already carries a sentence written for
+ *  that; anything else is an adapter error whose own message is the best there is. Never the raw
+ *  errno or socket path, and never the agent id: the client names the agent itself. */
+function reasonFor(e: unknown): string {
+  if (e instanceof SendFailure) return e.reason;
+  return e instanceof Error ? e.message : String(e);
+}
+
+const ALLOWED_PERMISSION_MODES = new Set(['default', 'acceptEdits', 'plan']);
+
+// The four messages that can start, steer or answer for an agent. Everything else on the socket is
+// read-only, and deliberately stays open to a client that sends no Origin header (this repo's
+// suites, the Playwright fixture, curl) exactly as in phase 1.
+const CONTROL_MESSAGE_TYPES = new Set(['agent:launch', 'agent:send', 'agent:permission', 'agent:openTerminal']);
+
+async function isDirectory(path: string): Promise<boolean> {
+  try { return (await stat(path)).isDirectory(); } catch { return false; }
+}
+
+/** Quotes a value for safe embedding in a single-quoted POSIX shell string. Exported for direct
+ *  unit testing; not part of the module's runtime API otherwise. */
+export function shQuote(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+// How long the generated .command script is left on disk before cleanup is attempted. Terminal
+// reads the script when it opens the new window; this just has to outlast that, not the whole
+// session, since claude --resume itself has already started running from the shell it launched.
+const SCRIPT_CLEANUP_DELAY_MS = 5000;
+
+/** Opens Terminal.app on a small generated script that cds into the agent's cwd and resumes its
+ *  session, so `open -a Terminal` (the only supported way to hand Terminal.app a command to run)
+ *  never has to interpolate agent-supplied text into a shell string passed through execFile. */
+async function openTerminalFor(cwd: string, sessionId: string): Promise<void> {
+  const scriptPath = join(tmpdir(), `agent-world-resume-${randomUUID()}.command`);
+  const script = `#!/bin/bash\ncd ${shQuote(cwd)} || exit 1\nexec claude --resume ${shQuote(sessionId)}\n`;
+  // 0o700: os.tmpdir() falls back to the world-readable /tmp when TMPDIR is unset, and this
+  // script embeds the agent's cwd, so it must not be readable by other local users.
+  await writeFile(scriptPath, script, { mode: 0o700 });
+  await new Promise<void>((resolve, reject) => {
+    execFile('open', ['-a', 'Terminal', scriptPath], (err) => (err ? reject(err) : resolve()));
+  });
+  // Best effort cleanup: Terminal has its own copy of the file's contents open by the time it
+  // has read the script, so removing it later does not affect the already-running session.
+  // unref() keeps this timer from holding the process open, and a missing file (already cleaned
+  // up, or never written because open() rejected) is not an error.
+  setTimeout(() => { unlink(scriptPath).catch(() => {}); }, SCRIPT_CLEANUP_DELAY_MS).unref();
+}
+
+export async function startServer(cfg: Config, store: WorldStore, vault: VaultTracker, controller: AgentController) {
+  const app = Fastify({ logger: false });
+  await app.register(websocket);
+
+  // One secret per server run, never persisted. It gates the four control messages so that merely
+  // being able to open a socket to the port is no longer enough to run code as this user. See the
+  // README's security section for what this does and does not protect against.
+  const controlToken = randomUUID();
+
+  // In production mode the Vite dev server is not the client, so its origin is not named here.
+  // This is tidiness, not a security boundary: what the origin check actually stops is a remote
+  // page opening a socket to loopback, and that is refused in both modes because its origin matches
+  // neither port. Keyed off the explicit mode, never off whether a build exists on disk, so a
+  // leftover client/dist cannot silently stop the dev client from connecting.
+  const devOriginPort = cfg.mode === 'production' ? 0 : cfg.devClientPort;
+
+  // Resolved after listen(), because cfg.port may be 0 (tests, and any caller that wants an
+  // ephemeral port): the origin the browser sends carries the real port, not the requested one.
+  let boundPort = cfg.port;
+  app.addHook('onRequest', async (req, reply) => {
+    if (!isLoopbackHost(req.headers.host)) {
+      return reply.code(403).send({ error: 'forbidden: host must be loopback' });
+    }
+    const origin = req.headers.origin;
+    if (origin !== undefined && !allowedOrigins(boundPort, devOriginPort).has(origin.trim().toLowerCase())) {
+      return reply.code(403).send({ error: 'forbidden: cross-origin request' });
+    }
+  });
+  const clients = new Set<WebSocket>();
+  const send = (ws: WebSocket, msg: ServerMessage) => { if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(msg)); };
+  const onMessage = (msg: ServerMessage) => { for (const c of clients) send(c, msg); };
+  store.on('message', onMessage);
+
+  // How the page the server serves, and the Vite dev client through its proxy, learn the secret.
+  // POST rather than GET on purpose: a browser omits the Origin header on a same-origin GET, so a
+  // GET endpoint could not tell a page apart from a bare local process. A present, allowed Origin
+  // is required here (the global hook above still lets a missing one through, for the read-only
+  // paths the suites use), and the loopback Host check has already run.
+  app.post('/control-token', async (req, reply) => {
+    const origin = req.headers.origin;
+    if (origin === undefined || !allowedOrigins(boundPort, devOriginPort).has(origin.trim().toLowerCase())) {
+      return reply.code(403).send({ error: 'forbidden: control token requires a same-origin request' });
+    }
+    return { token: controlToken };
+  });
+
+  app.get('/ws', { websocket: true }, (socket) => {
+    clients.add(socket);
+    send(socket, { type: 'snapshot', state: store.snapshot() });
+    socket.on('message', async (data) => {
+      try {
+        let parsed: unknown;
+        try { parsed = JSON.parse(String(data)); } catch { return send(socket, { type: 'error', message: 'bad json' }); }
+        if (!parsed || typeof parsed !== 'object' || typeof (parsed as any).type !== 'string') {
+          return send(socket, { type: 'error', message: 'bad message' });
+        }
+        const msg = parsed as ClientMessage;
+        if (CONTROL_MESSAGE_TYPES.has(msg.type) && (parsed as any).token !== controlToken) {
+          return send(socket, { type: 'error', message: `${msg.type} requires this server run's control token` });
+        }
+        if (msg.type === 'note:get') {
+          const html = await vault.body(msg.id);
+          if (html === null) return send(socket, { type: 'error', message: `unknown note ${msg.id}` });
+          return send(socket, { type: 'note:body', id: msg.id, html });
+        }
+        if (msg.type === 'agent:launch') {
+          if (typeof msg.prompt !== 'string' || typeof msg.model !== 'string') {
+            return send(socket, { type: 'error', message: 'prompt and model must be strings' });
+          }
+          if (!(await isDirectory(msg.cwd))) {
+            return send(socket, { type: 'error', message: `cwd does not exist: ${msg.cwd}` });
+          }
+          if (!ALLOWED_PERMISSION_MODES.has(msg.permissionMode)) {
+            return send(socket, { type: 'error', message: `disallowed permission mode: ${msg.permissionMode}` });
+          }
+          try {
+            const { sessionId } = await controller.launch({
+              cwd: msg.cwd, prompt: msg.prompt, model: msg.model, permissionMode: msg.permissionMode,
+            });
+            // Best effort: the agent is already live once launch() resolves, so a failure to
+            // persist its id (e.g. an unwritable claudeHome) should not be reported as a launch
+            // failure. It only means the agent will not be recognized as owned across a restart.
+            try {
+              const owned = new Set([...(await readOwned(cfg.claudeHome)), sessionId]);
+              await writeOwned(cfg.claudeHome, [...owned]);
+            } catch (e) {
+              console.error('failed to persist owned agent id', e);
+            }
+            onMessage({ type: 'agent:launched', agentId: sessionId });
+          } catch (e) {
+            send(socket, { type: 'error', message: e instanceof Error ? e.message : String(e) });
+          }
+          return;
+        }
+        if (msg.type === 'agent:send') {
+          if (typeof msg.text !== 'string') {
+            return send(socket, { type: 'error', message: 'text must be a string' });
+          }
+          // Answered on this socket rather than broadcast as a generic error: the client that
+          // typed the message is the one holding the text, and it needs the outcome to know
+          // whether to clear its box or keep what the user wrote.
+          try {
+            await controller.send(msg.agentId, msg.text);
+            send(socket, { type: 'agent:send:result', agentId: msg.agentId, ok: true });
+          } catch (e) {
+            send(socket, { type: 'agent:send:result', agentId: msg.agentId, ok: false, reason: reasonFor(e) });
+          }
+          return;
+        }
+        if (msg.type === 'agent:permission') {
+          controller.respondToPermission(msg.agentId, msg.requestId, msg.decision);
+          return;
+        }
+        if (msg.type === 'agent:openTerminal') {
+          const agent = store.snapshot().agents.find((a) => a.id === msg.agentId);
+          if (!agent) return send(socket, { type: 'error', message: `unknown agent ${msg.agentId}` });
+          try {
+            const sessionId = agent.id.split('/')[0];
+            await openTerminalFor(agent.cwd, sessionId);
+          } catch (e) {
+            send(socket, { type: 'error', message: e instanceof Error ? e.message : String(e) });
+          }
+          return;
+        }
+        send(socket, { type: 'error', message: `unknown message ${(msg as any).type}` });
+      } catch (e) {
+        console.error('ws message handler failed', e);
+        send(socket, { type: 'error', message: 'internal error' });
+      }
+    });
+    socket.on('close', () => clients.delete(socket));
+  });
+
+  if (cfg.clientDist) {
+    await app.register(fastifyStatic, { root: cfg.clientDist, prefix: '/' });
+  } else {
+    app.get('/', async () => 'agent-world server is running. Start the client with: npm run dev --workspace client');
+  }
+
+  await app.listen({ host: '127.0.0.1', port: cfg.port });
+  const address = app.server.address();
+  const port = typeof address === 'object' && address ? address.port : cfg.port;
+  boundPort = port;
+  return {
+    port,
+    // Returned so an in-process caller (the test suite) can speak the control protocol without a
+    // round trip through /control-token. Never logged and never written to disk.
+    controlToken,
+    // Exposed so callers can wire the controller's out-of-band events (permission requests,
+    // resolutions, adapter errors) to every connected client without ws.ts importing the
+    // controller's concrete implementation.
+    broadcast: onMessage,
+    close: async () => { store.off('message', onMessage); for (const c of clients) c.close(); await app.close(); },
+  };
+}

@@ -1,0 +1,139 @@
+html, body { margin: 0; height: 100%; background: #07080c; color: #cfd3dc; font-family: ui-monospace, Menlo, monospace; overflow: hidden; }
+#app { position: fixed; inset: 0; }
+#app canvas { display: block; image-rendering: pixelated; }
+#overlay { position: fixed; inset: 0; pointer-events: none; }
+
+.ov { position: absolute; left: 0; top: 0; transform: translate(-1000px, -1000px); pointer-events: none; }
+.ov .name { position: absolute; left: 0; top: 18px; transform: translateX(-50%); font-size: 10px; color: #9aa3b8; white-space: nowrap; max-width: 90px; overflow: hidden; text-overflow: ellipsis; }
+.ov .bubble { position: absolute; left: 0; top: -44px; transform: translateX(-50%); font-size: 11px; padding: 1px 6px; border-radius: 3px; white-space: nowrap; background: #e8ebf2; color: #111; max-width: 140px; overflow: hidden; text-overflow: ellipsis; }
+.ov.sub .name { font-size: 9px; }
+.ov.dim { opacity: 0.3; }
+.bubble.working { background: #8fe388; } .bubble.waiting { background: #ffd166; } .bubble.idle { background: #8f97ab; }
+.bubble.starting { background: #8ec5ff; } .bubble.finished { background: #c9c9c9; } .bubble.offline { background: #6a6a6a; color: #eee; }
+.hint { position: absolute; left: 0; top: 0; font-size: 12px; color: #fff; background: #000a; padding: 2px 8px; border-radius: 3px; border: 1px solid #fff3; transform: translate(-50%, 0); white-space: nowrap; pointer-events: none; }
+
+/* Wider than the base .ov .name's 90px cap (above), which exists to stop agent name labels
+   colliding on the crowded floor. A folder label or vault sign sits above a whole shelf row, not
+   packed against neighbours the way agent names are, and the 90px cap was clipping most of them:
+   measured live in the largest vault, 16 of 35 on-screen labels exceeded it. The widest,
+   advanced-pos/architecture, actually renders at 199px in a real browser once this rule's own
+   uppercase transform and letter-spacing are accounted for (a plain text-width estimate without
+   them undercounts it), so two labels sharing a prefix (meridian/concepts vs meridian/contacts)
+   could still render as the same visible text even though shortFolderLabel() (labels.ts) had
+   already made the underlying strings distinct. 220px clears the measured widest case with room
+   to spare, without touching the 90px cap agent names still rely on. */
+.ov.label-item .name { top: 0; font-size: 11px; letter-spacing: .12em; color: #7c869c; text-transform: uppercase; transform: translateX(0); max-width: 220px; }
+.ov.sign-item .name { top: 0; font-size: 13px; letter-spacing: .16em; color: #d9c48c; text-transform: uppercase; transform: translateX(0); max-width: 220px; }
+/* A folder label is deliberately shortened (shortFolderLabel in labels.ts) and leans on the full
+   path in its title attribute to stay identifiable, but a native tooltip only fires on an element
+   the pointer can actually hit -- and #overlay and .ov are both pointer-events: none, so it never
+   fired at all. Opted back in on the two label text elements only, never on the .ov container or
+   on any other kind of name: the container is a zero-size point whose children are absolutely
+   positioned, so opting it in would make a box the size of its whole subtree swallow clicks, and
+   a desk label, a shelf name, an agent name or a status bubble becoming a hit target would carve
+   dead zones out of the canvas right across the floor. These two sit above a shelf row, on the
+   library side, where nothing on the canvas underneath is clickable. */
+.ov.label-item .name, .ov.sign-item .name { pointer-events: auto; }
+/* A shelf's name is now shown only for the currently highlighted shelf, the open panel's note
+   and its cap-limited nearest neighbours (see NOTE_NAME_CAP/selectVisibleNoteNames in
+   config.ts/libraryLayer.ts), which are frequently immediately adjacent shelves on the same row.
+   Real note titles are sentences ("Account takeover prevention"), not short ids, and on-screen
+   shelf spacing scales with the camera's zoom (TILE * zoom), so a *fixed* pixel cap here is only
+   safe at the one zoom it happened to be measured against: at the default 1.5x zoom, 48px spacing,
+   a 44px cap left no overlaps, but at 1.0x zoom, 32px spacing, that same 44px cap produced 2
+   overlapping pairs standing in a real dense folder, and 0.75x (the minimum supported zoom) is
+   narrower again. The real cap is therefore set dynamically per frame, scaled by zoom, via
+   OverlayItem.spacingPx / scaledNameWidth() in overlay.ts (LibraryLayer passes spacingPx: TILE
+   on every shelf item) -- max-width here is only the fallback for the brief window between a
+   shelf's overlay item being created and the first Overlay.layout() call, sized to the narrowest
+   supported zoom (0.75x) so that window is never unsafe either. The full title is always
+   available from the proximity hint and the note's own panel. */
+.ov.shelf .name { font-size: 9px; color: #9c8f70; max-width: 18px; }
+
+/* A desk's label is deliberately quieter than a character's own name (.ov .name above) and than a
+   shelf's, so a floor of mostly idle desks does not read as busy. When a desk is occupied its
+   label dims further still, so the character standing there -- not the desk under it -- is what
+   gets read. Width is the same zoom-aware mechanism shelf names use (OverlayItem.spacingPx /
+   scaledNameWidth() in overlay.ts, DeskLayer passes spacingPx: DESK_SPACING): desks sit
+   DESK_SPACING (64 world px, two tiles) apart on the floor grid, and a fixed pixel cap here fails
+   the same way a fixed shelf-name cap did -- measured live with the user's real 14 project
+   directories at zoom 0.85 (54px on-screen desk spacing), the general 90px .ov .name cap left 8
+   of 14 labels colliding. max-width here is only the fallback for the brief window before the
+   first Overlay.layout() call, sized to the narrowest supported zoom (0.75x). */
+.ov.desk .name { font-size: 9px; color: #565f74; opacity: 0.7; max-width: 42px; }
+.ov.desk.occupied .name { opacity: 0.3; }
+
+#ui { position: fixed; inset: 0; pointer-events: none; }
+#ui > * { pointer-events: auto; }
+#topbar { position: absolute; left: 0; right: 0; top: 0; display: flex; align-items: center; gap: 12px; padding: 6px 14px; background: #0d0f16e6; border-bottom: 1px solid #1d2230; font-size: 12px; }
+#topbar .brand { color: #fff; font-weight: 700; letter-spacing: .08em; }
+#topbar .pill { padding: 2px 8px; border-radius: 10px; background: #161a26; }
+#topbar .pill.warn { background: #5a2a2a; color: #ffb4b4; }
+#topbar button.pill.approvals { background: #4a3a1e; color: #ffd166; border: 1px solid #6a552c; cursor: pointer; font: inherit; }
+#topbar .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 5px; }
+#topbar .dot.working { background: #8fe388; } #topbar .dot.waiting { background: #ffd166; } #topbar .dot.idle { background: #8f97ab; }
+#topbar .spacer { flex: 1; }
+#topbar select, #topbar button { background: #121620; color: #e6e9f0; border: 1px solid #2a3040; border-radius: 4px; padding: 3px 8px; font: inherit; }
+#topbar .conn.on { color: #8fe388; } #topbar .conn.off { color: #ffb4b4; }
+#panel { position: absolute; right: 0; top: 36px; bottom: 0; width: 320px; background: #0d0f16f2; border-left: 1px solid #1d2230; font-size: 12px; overflow-y: auto; display: flex; flex-direction: column; }
+#panel[hidden] { display: none; }
+#panel header { display: flex; align-items: baseline; justify-content: space-between; padding: 10px 12px 4px; }
+#panel h4 { margin: 0; font-size: 13px; color: #fff; }
+#panel header button { background: none; border: 1px solid #2a3040; color: #9aa3b8; border-radius: 4px; cursor: pointer; }
+#panel .status { font-weight: 400; font-size: 11px; } #panel .status.working { color: #8fe388; } #panel .status.waiting { color: #ffd166; } #panel .status.idle { color: #8f97ab; }
+#panel .meta { padding: 0 12px 8px; color: #8a93a8; line-height: 1.5; word-break: break-all; }
+#panel section { border-top: 1px solid #1d2230; padding: 8px 12px; }
+#panel .label { font-size: 9px; letter-spacing: .14em; color: #5a6478; text-transform: uppercase; margin-bottom: 6px; }
+#panel .tail { max-height: 40vh; overflow-y: auto; }
+#panel .tail div { padding: 2px 0; } #panel .tail .tool { color: #8fe388; } #panel .tail .thinking { color: #6c7590; font-style: italic; }
+#panel .task { padding: 2px 0; } #panel .task.completed { color: #5a6478; text-decoration: line-through; }
+#panel .muted { color: #5a6478; } #panel .small { font-size: 10px; margin-top: 6px; }
+#panel .props { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; color: #8a93a8; }
+#panel .note-body { line-height: 1.55; } #panel .note-body h1, #panel .note-body h2, #panel .note-body h3 { color: #fff; font-size: 13px; margin: 8px 0 4px; }
+#panel .note-body a.wikilink, #panel .links a { color: #ffd166; text-decoration: none; border-bottom: 1px dotted #ffd166; }
+#panel .links { display: flex; gap: 6px; flex-wrap: wrap; } #panel .links a, #panel .links .unresolved { padding: 2px 8px; border: 1px solid #5a4a2a; border-radius: 3px; }
+#panel .links .unresolved { color: #6b5a3a; }
+#panel footer { margin-top: auto; border-top: 1px solid #1d2230; padding: 10px 12px; } #panel footer a { color: #d9c48c; }
+
+.toast { position: absolute; left: 50%; bottom: 24px; transform: translateX(-50%); background: #5a2a2a; color: #ffb4b4; padding: 6px 12px; border-radius: 4px; font-size: 12px; }
+#paused { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: #07080ccc; color: #ffb4b4; font-size: 14px; letter-spacing: .1em; }
+#paused[hidden] { display: none; }
+
+.minimap-frame { position: fixed; right: 10px; bottom: 10px; width: 220px; height: 120px; border: 1px solid #2a3040; border-radius: 3px; box-shadow: 0 0 0 1px #07080c; pointer-events: none; }
+
+#launch-panel { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: #07080ccc; z-index: 10; }
+#launch-panel[hidden] { display: none; }
+#launch-panel .launch-modal { width: 420px; max-width: calc(100vw - 32px); background: #0d0f16f2; border: 1px solid #1d2230; border-radius: 6px; font-size: 12px; color: #cfd3dc; }
+#launch-panel header { display: flex; align-items: baseline; justify-content: space-between; padding: 10px 14px; border-bottom: 1px solid #1d2230; }
+#launch-panel h4 { margin: 0; font-size: 13px; color: #fff; }
+#launch-panel header button { background: none; border: 1px solid #2a3040; color: #9aa3b8; border-radius: 4px; cursor: pointer; padding: 2px 8px; font: inherit; }
+#launch-panel form { display: flex; flex-direction: column; gap: 10px; padding: 14px; }
+#launch-panel label { display: flex; flex-direction: column; gap: 4px; color: #8a93a8; font-size: 11px; text-transform: uppercase; letter-spacing: .08em; }
+#launch-panel input, #launch-panel textarea, #launch-panel select { background: #121620; color: #e6e9f0; border: 1px solid #2a3040; border-radius: 4px; padding: 6px 8px; font: inherit; font-size: 12px; text-transform: none; letter-spacing: normal; }
+#launch-panel textarea { min-height: 72px; resize: vertical; font-family: inherit; }
+#launch-panel .error { color: #ffb4b4; margin: 0; }
+#launch-panel footer { display: flex; justify-content: flex-end; gap: 8px; padding: 0; border-top: none; margin-top: auto; }
+#launch-panel footer button { background: #121620; color: #e6e9f0; border: 1px solid #2a3040; border-radius: 4px; padding: 6px 12px; font: inherit; cursor: pointer; }
+#launch-panel footer button[type=submit] { background: #1d3a24; border-color: #2f5a3a; color: #8fe388; }
+
+#panel .permissions { background: #201a10; border-top: 1px solid #4a3a1e; border-bottom: 1px solid #4a3a1e; }
+#panel .permission-prompt + .permission-prompt { margin-top: 8px; padding-top: 8px; border-top: 1px dashed #4a3a1e; }
+#panel .permission-tool { color: #ffd166; font-weight: 600; }
+#panel .permission-title { color: #f0e6cc; margin: 3px 0; }
+#panel .permission-summary { color: #cfc3a3; word-break: break-all; margin: 3px 0 6px; }
+#panel .permission-description, #panel .permission-blocked, #panel .permission-reason { color: #a89b7c; font-size: 11px; word-break: break-all; margin-bottom: 4px; }
+#panel .permission-blocked, #panel .permission-reason { color: #d9a441; }
+#panel .permission-actions { display: flex; gap: 8px; }
+#panel .permission-actions button { flex: 1; font: inherit; font-size: 11px; padding: 5px 8px; border-radius: 4px; cursor: pointer; }
+#panel .permission-actions button[data-permission-decision=allow] { background: #1d3a24; border: 1px solid #2f5a3a; color: #8fe388; }
+#panel .permission-actions button[data-permission-decision=deny] { background: #3a1d1d; border: 1px solid #5a2f2f; color: #ffb4b4; }
+#panel .permission-actions button:disabled { opacity: .5; cursor: default; }
+#panel .permission-sent { flex: none; align-self: center; font-size: 10px; }
+#panel footer form[data-message-form] { display: flex; gap: 6px; }
+#panel footer input[data-message-input] { flex: 1; background: #121620; color: #e6e9f0; border: 1px solid #2a3040; border-radius: 4px; padding: 6px 8px; font: inherit; font-size: 12px; }
+#panel footer form[data-message-form] button { background: #121620; color: #e6e9f0; border: 1px solid #2a3040; border-radius: 4px; padding: 6px 10px; font: inherit; cursor: pointer; }
+#panel footer button[data-open-terminal] { width: 100%; background: #121620; color: #e6e9f0; border: 1px solid #2a3040; border-radius: 4px; padding: 6px 10px; font: inherit; cursor: pointer; }
+/* External, messageable agents show this beneath the message box rather than in place of it, so
+   the stable terminal path stays reachable even while socket messaging still works. Deliberately
+   smaller and quieter than the primary message box: it is the fallback, not the main action. */
+#panel footer button[data-open-terminal].secondary { width: auto; margin-top: 6px; padding: 3px 8px; font-size: 11px; background: transparent; color: #8a93a5; }

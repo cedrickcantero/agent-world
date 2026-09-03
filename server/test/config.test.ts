@@ -1,0 +1,75 @@
+import { describe, it, expect, afterEach } from 'vitest';
+import { mkdtemp, mkdir, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { loadConfig, type Config } from '../src/config.js';
+
+// The mode is one explicit decision, defaulting to development, because this is a local tool the
+// user starts by hand and the Vite dev server is how they run it. It used to be inferred from
+// whether client/dist existed, so a single build (or a verification run that builds) silently
+// turned every later run into a production one and the dev client could no longer connect.
+describe('loadConfig mode', () => {
+  const restore: string[] = [];
+  afterEach(() => { for (const cwd of restore.splice(0).reverse()) process.chdir(cwd); });
+
+  // loadConfig resolves the built client relative to the process cwd (the real server runs from
+  // the server workspace). A throwaway workspace with a built client in it makes that decision
+  // testable without depending on whether this repo happens to have been built.
+  async function withBuiltClient(): Promise<string> {
+    const root = await mkdtemp(join(tmpdir(), 'aw-ws-'));
+    const serverDir = join(root, 'server');
+    await mkdir(serverDir);
+    await mkdir(join(root, 'client', 'dist'), { recursive: true });
+    await writeFile(join(root, 'client', 'dist', 'index.html'), '<!doctype html><title>built</title>');
+    restore.push(process.cwd());
+    process.chdir(serverDir);
+    // Read the expected path back through the cwd: macOS resolves the tmpdir symlink on chdir, and
+    // the path loadConfig builds is the resolved one.
+    return join(process.cwd(), '..', 'client', 'dist');
+  }
+
+  const load = (env: NodeJS.ProcessEnv): Config => loadConfig(env);
+
+  it('defaults to development', () => {
+    expect(load({}).mode).toBe('development');
+    expect(load({ AGENT_WORLD_ENV: '' }).mode).toBe('development');
+    expect(load({ AGENT_WORLD_ENV: 'anything-else' }).mode).toBe('development');
+  });
+
+  it('is production only when asked for explicitly', () => {
+    expect(load({ AGENT_WORLD_ENV: 'production' }).mode).toBe('production');
+  });
+
+  it('never serves a built client in development, however many builds are lying around', async () => {
+    await withBuiltClient();
+    expect(load({}).clientDist).toBeUndefined();
+  });
+
+  it('serves the built client in production mode', async () => {
+    const dist = await withBuiltClient();
+    expect(load({ AGENT_WORLD_ENV: 'production' }).clientDist).toBe(dist);
+  });
+
+  it('serves nothing in production mode when there is no build', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'aw-ws-'));
+    await mkdir(join(root, 'server'));
+    restore.push(process.cwd());
+    process.chdir(join(root, 'server'));
+    expect(load({ AGENT_WORLD_ENV: 'production' }).clientDist).toBeUndefined();
+  });
+});
+
+// The half close delay is the documented mitigation for the one intermittent failure the phase 3
+// spike found (a write lost on macOS when the connection is closed straight after it). An owner
+// who hits lost writes reaches for this variable, so it has to actually reach the adapter.
+describe('loadConfig SOCKET_HALF_CLOSE_MS', () => {
+  it('defaults to 150ms', () => {
+    expect(loadConfig({} as NodeJS.ProcessEnv).socketHalfCloseMs).toBe(150);
+  });
+  it('takes the value from the environment', () => {
+    expect(loadConfig({ SOCKET_HALF_CLOSE_MS: '400' } as NodeJS.ProcessEnv).socketHalfCloseMs).toBe(400);
+  });
+  it('falls back to the default for a non-numeric value', () => {
+    expect(loadConfig({ SOCKET_HALF_CLOSE_MS: 'soon' } as NodeJS.ProcessEnv).socketHalfCloseMs).toBe(150);
+  });
+});
