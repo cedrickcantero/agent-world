@@ -61,6 +61,18 @@ export interface NoteLink { from: string; to: string; resolved: boolean }
 export interface Desk { id: string; name: string; path: string; position: Position }
 
 /**
+ * The office room built around one project's desk. `projectId` links back to the `Desk.id` with
+ * the same value, so a client can pair a cubicle with the desk it encloses. `x`/`y` is the top
+ * left corner in tiles, `w`/`h` the size in tiles, and the four together describe the outer wall
+ * rectangle (the wall tiles are the rectangle's own edge, not drawn outside it).
+ *
+ * `doorX`/`doorY` is the single tile gap in that wall a walker can pass through: always on the
+ * rectangle's edge, never a corner. A cubicle with no reachable doorway is a defect, not a
+ * cosmetic issue, because the user could never walk in to reach that project's desk.
+ */
+export interface Cubicle { projectId: string; x: number; y: number; w: number; h: number; doorX: number; doorY: number }
+
+/**
  * What the SDK itself says about a tool-approval request, taken from the third argument it passes
  * to canUseTool. Its documentation says to prefer these over a summary reconstructed from the tool
  * name and input: for a blocked path, the reason the request fired is the whole content of the
@@ -88,6 +100,7 @@ export interface WorldState {
   vaults: Vault[];
   links: NoteLink[];
   desks: Desk[];
+  cubicles: Cubicle[];
   parseFailures: number;
   map: MapDimensions;
 }

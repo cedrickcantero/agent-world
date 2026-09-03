@@ -5,7 +5,7 @@ import { Store } from './store.js';
 const agent = (id: string): Agent => ({ id, kind: 'session', name: id, project: 'p', cwd: '/p', startedAt: 0, lastActivityAt: 0, status: 'working', tail: [], tasks: [], messageable: false, owned: false, spriteIndex: 0, position: { x: 1, y: 1 } });
 const note = (id: string): Note => ({ id, vaultId: 'V', title: id, folder: '', relPath: `${id}.md`, frontmatter: {}, position: { x: 1, y: 1 } });
 const desk = (path: string): Desk => ({ id: path, name: path.split('/').pop()!, path, position: { x: 1, y: 1 } });
-const snapshot = (): WorldState => ({ agents: [agent('a')], notes: [note('V/n')], vaults: [{ id: 'V', name: 'V', path: '/v', noteCount: 1 }], links: [], desks: [], parseFailures: 0, map: { width: 51, height: 20, dividerX: 23 } });
+const snapshot = (): WorldState => ({ agents: [agent('a')], notes: [note('V/n')], vaults: [{ id: 'V', name: 'V', path: '/v', noteCount: 1 }], links: [], desks: [], cubicles: [], parseFailures: 0, map: { width: 51, height: 20, dividerX: 23 } });
 
 describe('Store', () => {
   it('replaces state on snapshot and emits', () => {
@@ -36,7 +36,7 @@ describe('Store', () => {
     expect(s.state.notes).toHaveLength(2);
     expect(s.state.links).toHaveLength(1);
     expect(s.state.vaults[0].noteCount).toBe(2);
-    s.apply({ type: 'map', map: { width: 60, height: 30, dividerX: 23 }, agents: [agent('z')], notes: [], desks: [], links: [], vaults: [], parseFailures: 0 });
+    s.apply({ type: 'map', map: { width: 60, height: 30, dividerX: 23 }, agents: [agent('z')], notes: [], desks: [], cubicles: [], links: [], vaults: [], parseFailures: 0 });
     expect(s.state.map.width).toBe(60);
     expect(s.state.agents.map((a) => a.id)).toEqual(['z']);
     expect(s.state.notes).toEqual([]);
@@ -49,7 +49,7 @@ describe('Store', () => {
     const s = new Store();
     s.apply({ type: 'snapshot', state: { ...snapshot(), desks: [desk('/w/p1')] } });
     expect(s.state.desks).toEqual([desk('/w/p1')]);
-    s.apply({ type: 'map', map: { width: 60, height: 30, dividerX: 23 }, agents: [], notes: [], desks: [desk('/w/p2')], links: [], vaults: [], parseFailures: 0 });
+    s.apply({ type: 'map', map: { width: 60, height: 30, dividerX: 23 }, agents: [], notes: [], desks: [desk('/w/p2')], cubicles: [], links: [], vaults: [], parseFailures: 0 });
     expect(s.state.desks).toEqual([desk('/w/p2')]);
   });
 
@@ -66,6 +66,7 @@ describe('Store', () => {
       agents: [agent('a')],
       notes: [note('V/n'), note('V/o')],
       desks: [],
+      cubicles: [],
       links: [{ from: 'V/o', to: 'V/n', resolved: true }],
       vaults: [{ id: 'V', name: 'V', path: '/v', noteCount: 2 }],
       parseFailures: 4,

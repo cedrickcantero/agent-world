@@ -11,7 +11,7 @@ const agent = (over: Partial<Agent> = {}): Agent => ({
 });
 
 const stateFor = (agents: Agent[]): WorldState =>
-  ({ agents, notes: [], vaults: [], desks: [], links: [], parseFailures: 0, map: { width: 51, height: 20, dividerX: 23 } });
+  ({ agents, notes: [], vaults: [], desks: [], cubicles: [], links: [], parseFailures: 0, map: { width: 51, height: 20, dividerX: 23 } });
 
 // Roots created by every test in this file, so afterEach can remove them all. Without this,
 // each test's root stays attached to document.body forever, and a query against the real

@@ -13,7 +13,7 @@ export type StoreEvent =
 
 const TAIL_MAX = 30;
 
-export const emptyState = (): WorldState => ({ agents: [], notes: [], vaults: [], links: [], desks: [], parseFailures: 0, map: { width: 51, height: 20, dividerX: 23 } });
+export const emptyState = (): WorldState => ({ agents: [], notes: [], vaults: [], links: [], desks: [], cubicles: [], parseFailures: 0, map: { width: 51, height: 20, dividerX: 23 } });
 
 export class Store {
   state: WorldState = emptyState();
@@ -38,7 +38,7 @@ export class Store {
         // A note change usually moves a sibling and so arrives as `map`, not as a note delta: the
         // graph, the per-vault counts and the parse-failure counter all have to be taken from it,
         // or they stay frozen at whatever the last snapshot said.
-        this.state = { ...this.state, map: msg.map, agents: msg.agents, notes: msg.notes, desks: msg.desks, links: msg.links, vaults: msg.vaults, parseFailures: msg.parseFailures };
+        this.state = { ...this.state, map: msg.map, agents: msg.agents, notes: msg.notes, desks: msg.desks, cubicles: msg.cubicles, links: msg.links, vaults: msg.vaults, parseFailures: msg.parseFailures };
         this.emit({ type: 'map' }); break;
       case 'agent:upsert': {
         const i = this.state.agents.findIndex((a) => a.id === msg.agent.id);

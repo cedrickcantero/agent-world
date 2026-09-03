@@ -1,21 +1,77 @@
-import { SLOT_W, TILE, normalizePathForCompare } from '@agent-world/shared';
-import type { Agent, Desk, MapDimensions, Note, Position, Vault } from '@agent-world/shared';
+import { LIBRARY_GAP, SLOT_W, TILE, normalizePathForCompare } from '@agent-world/shared';
+import type { Agent, Cubicle, Desk, MapDimensions, Note, Position, Vault } from '@agent-world/shared';
 import { pathKey } from './paths.js';
 
-const FLOOR_X = 2, FLOOR_Y = 3, FLOOR_COLS = 8, DIVIDER_X = 23, LIB_X = 25, SHELVES_PER_ROW = 24, MIN_H = 20;
-const MAP_W = LIB_X + SHELVES_PER_ROW + 2;
+const FLOOR_X = 2, FLOOR_Y = 3, FLOOR_COLS = 8, DIVIDER_X_MIN = 23, SHELVES_PER_ROW = 24, MIN_H = 20;
 
-// How far each extra session at one desk is offset from the desk, per seat: a diagonal fan, the
-// same idea the subagent fan already uses, so the second terminal open in a repository gets its
-// own point instead of being stacked invisibly under the first. Deliberately a half tile across
-// and a quarter tile down rather than a whole slot: a whole slot would land on the neighbouring
-// desk. Because both steps are non-zero and strictly increasing with the seat index, no two
-// seats, and no two seats' subagent fans, can ever land on the same point -- the subagent fan is
-// 4 columns of TILE/2 starting at its parent, so two seats' fans only share a row when their
-// indices differ by 4, at which point their columns are a full 4 * (TILE / 2) apart.
-const SEAT_DX = TILE / 2, SEAT_DY = TILE / 4;
+// The subagent fan under one seat (see assignAgents below): 4 columns of TILE/2, wrapping onto a
+// second row of TILE after that, capped at 2 rows total (a session's 9th+ subagent starts reusing
+// the same 8 points -- a pre-existing phase 4 property this file does not change). So relative to
+// its own parent seat, a subagent's offset is always one of exactly 8 points: x in
+// {0, TILE/2, TILE, 3*TILE/2}, y in {TILE, 2*TILE}. Together with the seat's own point (its own
+// offset (0, 0) from itself), that is the complete, bounded set of points one seat -- itself plus
+// every subagent it will ever have -- can ever occupy, relative to where that seat sits. Read here
+// so the cubicle sizing below can reason about it precisely.
+const SUBAGENT_FAN_COLS = 4;
+const SUBAGENT_MAX_DX = (SUBAGENT_FAN_COLS - 1) * (TILE / 2); // widest a subagent fan reaches, x
+const SUBAGENT_MAX_DY = TILE * 2; // deepest a subagent fan reaches, y
 
-export interface LayoutResult { agents: Agent[]; notes: Note[]; desks: Desk[]; map: MapDimensions }
+// Cubicle geometry: one office room per configured project, arranged in its own grid on the floor
+// (a wider grid than the desk-only layout it replaces, because a room needs wall tiles and a
+// corridor to walk through, not just a bare slot). `CUB_W`/`CUB_H` include the surrounding wall
+// ring; the desk sits DESK_OFFSET tiles in from the top-left corner, which leaves one clear tile
+// above and to its left.
+const CUB_W = 13, CUB_H = 16;
+// Corridor tiles between adjacent cubicles (and between the cubicle block and the library
+// divider), wide enough to stand in and walk through a doorway.
+const CUB_GAP = 2;
+const CUBICLE_COLS = 4;
+const DESK_OFFSET_X = 2, DESK_OFFSET_Y = 2;
+
+// How far right/down of the desk a seat (or its subagent fan) can sit and still keep one clear
+// tile before the far wall: the wall column/row itself, plus the interior tile touching it, plus
+// the clearance tile, are all off limits, which is 3 tiles from the wall; DESK_OFFSET_X/Y of that
+// is already spent getting from the corner to the desk.
+const MAX_FAN_DX = (CUB_W - 3 - DESK_OFFSET_X) * TILE;
+const MAX_FAN_DY = (CUB_H - 3 - DESK_OFFSET_Y) * TILE;
+
+// A second concurrent session at one desk is not walked out along a diagonal from the first
+// (phase 4's original approach, and this file's own first cubicle-sizing attempt): both put
+// unrelated seats close enough together that one seat's subagent fan (up to SUBAGENT_MAX_DX/DY
+// away from ITS seat) could land exactly on a neighbouring seat's own point, or on that
+// neighbour's subagent fan -- two sessions in one project with a couple of subagents between them
+// is already enough to trigger it, which is this codebase's own definition of the ordinary case,
+// not an edge case. (Two different seats' subagent fans landing on each other was never actually
+// safe once the seat fan is wrapped to fit a fixed-size room -- see the wrap below -- because
+// wrapping breaks the single-diagonal argument phase 4 relied on to rule this out.)
+//
+// SEAT_CELL_W/H fixes this by treating each seat's full reachable set -- its own point plus its
+// entire subagent fan, the bounded 9-point set described above, spanning x in [0, SUBAGENT_MAX_DX]
+// and y in [0, SUBAGENT_MAX_DY] relative to the seat -- as one indivisible cell, and spacing
+// seats far enough apart that no two cells can ever overlap: SEAT_CELL_W is strictly more than
+// SUBAGENT_MAX_DX, and SEAT_CELL_H strictly more than SUBAGENT_MAX_DY. Two seats at grid positions
+// (c1, r1) != (c2, r2) then only share a point if c1 * SEAT_CELL_W + dx1 = c2 * SEAT_CELL_W + dx2
+// for some dx1, dx2 in the seat's local x-range, which -- because that range is strictly narrower
+// than SEAT_CELL_W -- forces c1 = c2, and likewise r1 = r2 for y; that is, two DISTINCT seats can
+// never collide, at any local offset either one of them is fanning out to. (SEAT_DX/SEAT_DY, the
+// old close diagonal step, are gone: seats are visibly further apart now, which is the direct,
+// necessary cost of this guarantee -- there is no way to keep sessions "compact" near the desk and
+// also keep their subagent fans provably disjoint from a neighbour's.)
+const SEAT_CELL_W = TILE * 2; // 64px, > SUBAGENT_MAX_DX (48px)
+const SEAT_CELL_H = TILE * 3; // 96px, > SUBAGENT_MAX_DY (64px)
+
+// Wrapping the seat index into a SEAT_COLS x SEAT_ROWS grid (rather than growing one row or column
+// forever) keeps every seat, and every seat's own subagent fan, strictly inside the cubicle for
+// any seat count up to SEAT_COLS * SEAT_ROWS -- reserving SUBAGENT_MAX_DX/DY of room past the last
+// seat's own grid cell for that seat's own subagent fan to land in. That capacity comfortably
+// exceeds what this codebase's own "two terminals in one repository is ordinary" case ever
+// anticipates; a burst beyond it starts reusing seat cells, which reintroduces the phase 4 defect
+// this whole file exists to avoid, but only for a number of *concurrent* sessions at one desk that
+// is far outside ordinary use.
+const SEAT_COLS = Math.max(1, Math.floor((MAX_FAN_DX - SUBAGENT_MAX_DX) / SEAT_CELL_W) + 1);
+const SEAT_ROWS = Math.max(1, Math.floor((MAX_FAN_DY - SUBAGENT_MAX_DY) / SEAT_CELL_H) + 1);
+
+export interface LayoutResult { agents: Agent[]; notes: Note[]; desks: Desk[]; cubicles: Cubicle[]; map: MapDimensions }
 
 export type ProjectInput = { id: string; name: string; path: string };
 
@@ -35,36 +91,54 @@ export class Layout {
   private deskSeats: DeskSeats[] = [];
 
   assign(agents: Agent[], notes: Note[], vaults: Vault[], projects: ProjectInput[] = []): LayoutResult {
-    // Desks are scenery for every discovered project, laid out first on the floor grid, ordered
-    // by name so the block does not reshuffle between polls. They never persist any state of
-    // their own: their position is a pure function of the sorted project list's index, which is
-    // fixed for the life of the server (re-scanning is out of scope for this phase).
+    // Desks are scenery for every discovered project, one to a cubicle, laid out first on the
+    // floor's cubicle grid, ordered by name so the block does not reshuffle between polls. They
+    // never persist any state of their own: their position is a pure function of the sorted
+    // project list's index, which is fixed for the life of the server (re-scanning is out of
+    // scope for this phase).
     const sortedProjects = [...projects].sort((a, b) => a.name.localeCompare(b.name));
-    const deskRows = sortedProjects.length ? Math.ceil(sortedProjects.length / FLOOR_COLS) : 0;
-    // Same shape as a project group's own block: one label row, then (session row + subagent row
-    // + gap) per row of desks, so a session sitting at a desk has the same room below it for
-    // subagents that a grouped session has.
-    const deskBlockHeight = sortedProjects.length ? 1 + deskRows * 3 : 0;
-    const deskTop = FLOOR_Y + 1;
+    const cubicleTop = FLOOR_Y + 1;
     // Keyed on the comparison key, not the raw string: a session reports its physical working
     // directory, so a desk discovered through a symlink, written with a trailing separator, or
     // cased differently from the way the session states it would otherwise never match anything.
     const deskPosByPath = new Map<string, Position>();
+    const cubicles: Cubicle[] = [];
     const desks: Desk[] = sortedProjects.map((p, i) => {
-      const row = Math.floor(i / FLOOR_COLS), col = i % FLOOR_COLS;
-      const position = center(FLOOR_X + col * SLOT_W, deskTop + row * 3);
+      const col = i % CUBICLE_COLS, row = Math.floor(i / CUBICLE_COLS);
+      const cx = FLOOR_X + col * (CUB_W + CUB_GAP);
+      const cy = cubicleTop + row * (CUB_H + CUB_GAP);
+      // The doorway defaults to the bottom wall, centered: every cubicle in this grid has an open
+      // corridor below it (the next cubicle row, or open floor past the last one), so the bottom
+      // edge always faces the open floor. floor(CUB_W / 2) keeps it off both bottom corners for
+      // any CUB_W the grid is tuned to.
+      const doorX = cx + Math.floor(CUB_W / 2);
+      const doorY = cy + CUB_H - 1;
+      cubicles.push({ projectId: p.id, x: cx, y: cy, w: CUB_W, h: CUB_H, doorX, doorY });
+      const position = center(cx + DESK_OFFSET_X, cy + DESK_OFFSET_Y);
       deskPosByPath.set(pathKey(p.path), position);
       return { id: p.id, name: p.name, path: p.path, position };
     });
 
-    // Unmatched-project groups are laid out after the desks, so today's behavior (no configured
-    // roots, no desks) is exactly the old floor starting at FLOOR_Y.
-    const groupsBaseY = FLOOR_Y + deskBlockHeight;
+    // How far right and down the cubicle block actually reaches, so the divider, the library and
+    // the map itself can grow to clear it. Computed from the built rectangles rather than derived
+    // arithmetically, so it can never drift out of sync with how they were actually placed above.
+    const cubicleRight = cubicles.length ? Math.max(...cubicles.map((c) => c.x + c.w - 1)) : FLOOR_X - 1;
+    const cubicleBottom = cubicles.length ? Math.max(...cubicles.map((c) => c.y + c.h - 1)) : cubicleTop - 1;
+    // At least one clear tile past the last cubicle wall, then a corridor, before the divider
+    // wall; never smaller than the phase 4 divider, so a server with no configured projects (no
+    // cubicles at all) keeps exactly the old, already-tested floor width.
+    const dividerX = Math.max(DIVIDER_X_MIN, cubicleRight + 1 + CUB_GAP);
+    const libX = dividerX + LIBRARY_GAP;
+    const mapW = libX + SHELVES_PER_ROW + 2;
+
+    // Unmatched-project groups are laid out after the cubicle block, so today's behavior (no
+    // configured roots, no desks) is exactly the old floor starting at FLOOR_Y.
+    const groupsBaseY = sortedProjects.length ? cubicleBottom + 2 : FLOOR_Y;
     const outAgents = this.assignAgents(agents, deskPosByPath, groupsBaseY);
     const floorH = this.floorHeight(groupsBaseY);
-    const { notes: outNotes, height: libH } = this.assignNotes(notes, vaults);
+    const { notes: outNotes, height: libH } = this.assignNotes(notes, vaults, libX);
     const height = Math.max(MIN_H, floorH + 2, libH + 2);
-    return { agents: outAgents, notes: outNotes, desks, map: { width: MAP_W, height, dividerX: DIVIDER_X } };
+    return { agents: outAgents, notes: outNotes, desks, cubicles, map: { width: mapW, height, dividerX } };
   }
 
   private group(project: string): Group {
@@ -126,7 +200,14 @@ export class Layout {
       if (!deskPos) continue;
       s.seats.forEach((id, i) => {
         if (!id) return;
-        pos.set(id, { x: deskPos.x + i * SEAT_DX, y: deskPos.y + i * SEAT_DY });
+        // Wrapped into the SEAT_COLS x SEAT_ROWS grid, one SEAT_CELL_W x SEAT_CELL_H cell per
+        // seat (see the constants above): a cubicle is a fixed-size room, so a diagonal fan that
+        // just grows forever eventually seats a session on, or past, the far wall, and cells any
+        // closer together than SEAT_CELL_W/H let one seat's subagent fan reach into a
+        // neighbouring seat's own cell.
+        const wrapped = i % (SEAT_COLS * SEAT_ROWS);
+        const col = wrapped % SEAT_COLS, row = Math.floor(wrapped / SEAT_COLS);
+        pos.set(id, { x: deskPos.x + col * SEAT_CELL_W, y: deskPos.y + row * SEAT_CELL_H });
       });
     }
     for (const a of sessions) {
@@ -152,12 +233,12 @@ export class Layout {
       const n = subCount.get(a.parentId ?? '') ?? 0;
       subCount.set(a.parentId ?? '', n + 1);
       const base = parent ?? center(FLOOR_X, FLOOR_Y);
-      out.push({ ...a, position: { x: base.x + (n % 4) * (TILE / 2), y: base.y + TILE * (1 + Math.min(1, Math.floor(n / 4))) } });
+      out.push({ ...a, position: { x: base.x + (n % SUBAGENT_FAN_COLS) * (TILE / 2), y: base.y + TILE * (1 + Math.min(1, Math.floor(n / SUBAGENT_FAN_COLS))) } });
     }
     return out;
   }
 
-  private assignNotes(notes: Note[], vaults: Vault[]): { notes: Note[]; height: number } {
+  private assignNotes(notes: Note[], vaults: Vault[], libX: number): { notes: Note[]; height: number } {
     const out: Note[] = [];
     let y = FLOOR_Y;
     const ordered = [...vaults].sort((a, b) => a.name.localeCompare(b.name));
@@ -170,13 +251,13 @@ export class Layout {
         const list = inVault.filter((n) => n.folder === f).sort((a, b) => a.title.localeCompare(b.title));
         list.forEach((n, i) => {
           const row = Math.floor(i / SHELVES_PER_ROW), col = i % SHELVES_PER_ROW;
-          out.push({ ...n, position: center(LIB_X + col, y + 1 + row * 2) });
+          out.push({ ...n, position: center(libX + col, y + 1 + row * 2) });
         });
         y += Math.max(1, Math.ceil(list.length / SHELVES_PER_ROW)) * 2;
       }
       y += 2; // wall gap with doorway
     }
-    for (const n of notes) if (!out.some((o) => o.id === n.id)) out.push({ ...n, position: center(LIB_X, FLOOR_Y) });
+    for (const n of notes) if (!out.some((o) => o.id === n.id)) out.push({ ...n, position: center(libX, FLOOR_Y) });
     return { notes: out, height: y };
   }
 }

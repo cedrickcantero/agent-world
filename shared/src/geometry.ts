@@ -16,6 +16,19 @@ export const SLOT_W = 2;
 export const SLOT_SPACING = SLOT_W * TILE;
 
 /**
+ * Tiles between the divider wall and the library's first shelf column. The server places the
+ * library at `dividerX + LIBRARY_GAP` (see server/src/layout.ts), and the divider itself moves
+ * when the office cubicle block grows past its minimum width, so the library column is not a
+ * fixed tile index the client can hardcode: it must be computed from the server-supplied
+ * `dividerX` on every layout, the same way the server computes it. Duplicating this as a client
+ * constant is exactly the bug this file exists to prevent (see the file comment above) -- a
+ * client-side `LIB_X = 25` agreed with the server only by coincidence, when there were zero or
+ * one configured projects, and silently detached vault signs from their shelves once the divider
+ * moved for two or more.
+ */
+export const LIBRARY_GAP = 2;
+
+/**
  * True when path comparison should ignore case. macOS (APFS and HFS+ as shipped) and Windows are
  * case-insensitive but case-preserving, so two spellings of the same directory are the same
  * directory there and must compare equal; Linux is case-sensitive, where `/w/Alpha` and `/w/alpha`

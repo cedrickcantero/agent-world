@@ -67,7 +67,7 @@ function newOverlay() {
 }
 
 const stateWith = (desks: Desk[], agents: Agent[] = []): WorldState =>
-  ({ agents, notes: [], vaults: [], links: [], desks, parseFailures: 0, map: { width: 51, height: 20, dividerX: 23 } });
+  ({ agents, notes: [], vaults: [], links: [], desks, cubicles: [], parseFailures: 0, map: { width: 51, height: 20, dividerX: 23 } });
 
 // Fake camera, same shape Overlay.layout() reads from: worldView (for the screen-space
 // projection) and zoom (for the spacingPx-scaled name width). Matches the pattern used in
@@ -125,7 +125,7 @@ describe('DeskLayer', () => {
     store.apply({
       type: 'map',
       map: { width: 51, height: 20, dividerX: 23 },
-      agents: [], notes: [], desks: [desk({ id: '/w/p2', name: 'p2', path: '/w/p2' })],
+      agents: [], notes: [], desks: [desk({ id: '/w/p2', name: 'p2', path: '/w/p2' })], cubicles: [],
       links: [], vaults: [], parseFailures: 0,
     });
     const items = [...root.querySelectorAll('.ov.desk')] as HTMLElement[];
@@ -163,7 +163,7 @@ describe('DeskLayer', () => {
     store.apply({
       type: 'map',
       map: { width: 51, height: 20, dividerX: 23 },
-      agents: [], notes: [], desks: [desk({ id: '/w/p1', path: '/w/p1', position: { x: 208, y: 144 } })],
+      agents: [], notes: [], desks: [desk({ id: '/w/p1', path: '/w/p1', position: { x: 208, y: 144 } })], cubicles: [],
       links: [], vaults: [], parseFailures: 0,
     });
     // Still the same marker, moved -- not a second one drawn on top of a stale first.

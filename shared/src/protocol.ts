@@ -1,4 +1,4 @@
-import type { Agent, Desk, Note, NoteLink, PermissionContext, TailLine, Vault, WorldState } from './types.js';
+import type { Agent, Cubicle, Desk, Note, NoteLink, PermissionContext, TailLine, Vault, WorldState } from './types.js';
 
 export type ServerMessage =
   | { type: 'snapshot'; state: WorldState }
@@ -12,7 +12,7 @@ export type ServerMessage =
   // sends `map` instead of a note delta. `map` is therefore the common path for a note change and
   // has to carry everything the note deltas carry, plus parseFailures, which otherwise only ever
   // reaches the client on the initial snapshot.
-  | { type: 'map'; map: WorldState['map']; agents: Agent[]; notes: Note[]; desks: Desk[]; links: NoteLink[]; vaults: Vault[]; parseFailures: number }
+  | { type: 'map'; map: WorldState['map']; agents: Agent[]; notes: Note[]; desks: Desk[]; cubicles: Cubicle[]; links: NoteLink[]; vaults: Vault[]; parseFailures: number }
   | { type: 'error'; message: string }
   | { type: 'agent:permission'; agentId: string; requestId: string; tool: string; input: unknown; context?: PermissionContext }
   | { type: 'agent:permission:resolved'; agentId: string; requestId: string }

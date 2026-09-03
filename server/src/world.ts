@@ -50,7 +50,7 @@ export class WorldStore extends EventEmitter {
     const { links, vaults } = this.graph();
     if (mapChanged || moved(prev.agents, next.agents) || moved(prev.notes, next.notes)) {
       this.emit('message', {
-        type: 'map', map: next.map, agents: next.agents, notes: next.notes, desks: next.desks,
+        type: 'map', map: next.map, agents: next.agents, notes: next.notes, desks: next.desks, cubicles: next.cubicles,
         links, vaults, parseFailures: this.agents.parseFailures,
       } satisfies ServerMessage);
       return;

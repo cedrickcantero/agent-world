@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, afterEach } from 'vitest';
-import type { Note, Vault, WorldState } from '@agent-world/shared';
+import { LIBRARY_GAP, TILE, type Note, type Vault, type WorldState } from '@agent-world/shared';
 import { Store } from '../state/store.js';
 import { Overlay } from '../ui/overlay.js';
 import { LibraryLayer } from './libraryLayer.js';
@@ -46,7 +46,7 @@ describe('LibraryLayer label/title escaping', () => {
   it('renders a folder label with markup-special characters unchanged, not HTML-escaped', () => {
     const store = new Store();
     const state: WorldState = {
-      agents: [], desks: [], links: [], parseFailures: 0, map: { width: 51, height: 20, dividerX: 23 },
+      agents: [], desks: [], cubicles: [], links: [], parseFailures: 0, map: { width: 51, height: 20, dividerX: 23 },
       vaults: [vault({ name: "Beta's Wiki & <Vault>" })],
       // A second, unrelated folder so shortFolderLabel's shared-prefix trim (see labels.ts) has
       // more than one sibling to compare against -- with only one non-root folder in a vault, it
@@ -73,5 +73,36 @@ describe('LibraryLayer label/title escaping', () => {
       expect(text).not.toContain('&amp;');
       expect(text).not.toContain('&lt;');
     }
+  });
+});
+
+// Real-world trigger: two or more configured projects grow the server's dividerX past its phase 4
+// minimum (23), which moves the library column with it (dividerX + LIBRARY_GAP, see
+// server/src/layout.ts). relabel() used to pass a module-level `LIB_X = 25` constant to
+// computeLibraryLabels() instead of deriving it from the current map state, which only agreed
+// with the server by coincidence at zero or one configured projects: with more, the shelves (laid
+// out by the server, at their true position) moved but the vault sign stayed behind at tile 25,
+// floating over the office floor instead of sitting over its own shelves.
+describe('LibraryLayer library column', () => {
+  it('places the vault sign at dividerX + LIBRARY_GAP, following a divider that has grown past the default', () => {
+    const store = new Store();
+    const state: WorldState = {
+      agents: [], desks: [], cubicles: [], links: [], parseFailures: 0,
+      map: { width: 90, height: 30, dividerX: 40 }, // well past the phase 4 default of 23
+      vaults: [vault({ name: 'Beta' })],
+      notes: [note({ folder: 'Trades' })],
+    };
+    store.state = state;
+    const { root, overlay } = newOverlay();
+    new LibraryLayer(fakeScene(), store, overlay);
+
+    // Overlay only writes screen positions into the DOM from layout(), which needs a camera; a
+    // fixed, wide-open fake one is enough to read back where relabel() actually placed the sign,
+    // without needing a real Phaser scene.
+    overlay.layout({ worldView: { x: 0, y: 0 }, zoom: 1, width: 5000, height: 5000 } as any);
+
+    const signEl = root.querySelector('.ov.sign-item') as HTMLElement;
+    const [, sx] = signEl.style.transform.match(/translate\((-?\d+)px/)!;
+    expect(Number(sx)).toBe(Math.round((state.map.dividerX + LIBRARY_GAP) * TILE + TILE / 2));
   });
 });

@@ -39,7 +39,10 @@ If your shell runs a bare `nvm use`, it walks up from the working directory for 
     npm run dev                          # server on 127.0.0.1:4310, client on localhost:5173
 
 Open http://localhost:5173. WASD or arrows move, scroll zooms, E opens the nearest agent or note, Esc closes.
-Movement and those shortcuts are ignored while a text field has focus, so typing a prompt or a
+Clicking a floor tile walks the avatar there, routing around walls, cubicle partitions and shelves;
+a click with no route to it (inside a wall, or somewhere sealed off) does nothing rather than
+walking part of the way. Holding a movement key cancels a walk in progress: the keyboard always
+wins. Movement and those shortcuts are ignored while a text field has focus, so typing a prompt or a
 message never walks the avatar or opens a panel, and arrow keys move the caret.
 
 Production: `npm run build` then `AGENT_WORLD_ENV=production npm start --workspace server` serves the
@@ -289,8 +292,12 @@ The Playwright suite runs against `client/e2e/fixtureServer.ts`, a bare websocke
 speaks the same `ServerMessage`/`ClientMessage` shapes as the real one but never spawns an agent.
 Alongside walking the map and reading a note, it covers launching (open the panel, fill it in,
 submit, and check the outbound `agent:launch` is well formed, carrying the control token the fixture
-handed out) and the permission prompt (receive an `agent:permission`, see Allow/Deny in the agent
-panel, click Allow, and check the outbound decision).
+handed out), the permission prompt (receive an `agent:permission`, see Allow/Deny in the agent
+panel, click Allow, and check the outbound decision) and click-to-move (click a floor tile and watch
+the avatar arrive on it, interrupt a walk with a held key, click a wall and see nothing happen).
+Click-to-move is end-to-end only on purpose: the pathfinder and the blocked-tile set are unit tested
+without Phaser (`pathfinding.test.ts`, `blocked.test.ts`), but whether a click actually reaches the
+scene and moves the sprite can only be answered by a real browser running a real frame loop.
 No test in this repo spawns a real Claude Code agent or makes a network call; that check is done by
 hand, launching the real app against a scratch directory.
 

@@ -7,6 +7,10 @@ import type { Overlay } from '../ui/overlay.js';
 import { AgentLayer } from './agentLayer.js';
 import { LibraryLayer } from './libraryLayer.js';
 import { DeskLayer } from './deskLayer.js';
+import { CubicleLayer } from './cubicleLayer.js';
+import { blockedTiles } from './blocked.js';
+import { WalkDriver, pathfindingBlockedTiles, tileForWorldPoint } from './clickToMove.js';
+import { findPath } from './pathfinding.js';
 import { AgentSprite } from './AgentSprite.js';
 import { ShelfSprite } from './ShelfSprite.js';
 import { chooseInteractionTarget } from './interaction.js';
@@ -19,6 +23,7 @@ export class WorldScene extends Phaser.Scene {
   agentLayer!: AgentLayer;
   libraryLayer!: LibraryLayer;
   deskLayer!: DeskLayer;
+  cubicleLayer!: CubicleLayer;
   panel!: Panel; // assigned by main.ts after construction
   private avatarRef!: Avatar;
   private layer?: Phaser.Tilemaps.TilemapLayer;
@@ -29,6 +34,7 @@ export class WorldScene extends Phaser.Scene {
   private keyE!: Phaser.Input.Keyboard.Key;
   private keyEsc!: Phaser.Input.Keyboard.Key;
   private glideTween?: Phaser.Tweens.Tween;
+  private walker!: WalkDriver;
   private minimap!: Minimap;
 
   constructor(private store: Store, private overlay: Overlay) { super(WorldScene.KEY); }
@@ -48,6 +54,11 @@ export class WorldScene extends Phaser.Scene {
     g.destroy();
 
     this.avatarRef = new Avatar(this, 3 * TILE, 2 * TILE);
+    this.walker = new WalkDriver(this.avatarRef);
+    // The keyboard always wins: holding any movement key drops an in-flight click-to-move walk on
+    // the spot. Assigned here rather than passed to either constructor because each of the two
+    // needs the other to already exist -- see Avatar.onMovementKey's own comment.
+    this.avatarRef.onMovementKey = () => this.walker.cancel();
     this.cameras.main.setZoom(ZOOM_DEFAULT).startFollow(this.avatarRef.sprite, true, 0.12, 0.12).setRoundPixels(true);
     this.input.on('wheel', (_p: unknown, _o: unknown, _dx: number, dy: number) => {
       const z = Phaser.Math.Clamp(this.cameras.main.zoom - dy * 0.001, ZOOM_MIN, ZOOM_MAX);
@@ -62,6 +73,10 @@ export class WorldScene extends Phaser.Scene {
     // chooseInteractionTarget below, so a desk never blocks movement, is never highlighted, and
     // pressing E near one does nothing.
     this.deskLayer = new DeskLayer(this, this.store, this.overlay);
+    // Purely visual, like DeskLayer above: no physics group and no collider of its own. Collision
+    // for a cubicle wall comes from the tilemap built in buildMap() below, which marks the same
+    // tiles blocked via blockedTiles() -- see cubicleLayer.ts's own doc for why.
+    this.cubicleLayer = new CubicleLayer(this, this.store);
     this.minimap = new Minimap(this, this.store);
     this.store.on((e) => { if (e.type === 'snapshot' || e.type === 'map') this.buildMap(this.store.state.map); });
     this.buildMap(this.store.state.map);
@@ -75,23 +90,24 @@ export class WorldScene extends Phaser.Scene {
     this.keyEsc = this.input.keyboard!.addKey('ESC', false);
     this.input.keyboard!.clearCaptures();
     this.input.on('pointerdown', (p: Phaser.Input.Pointer) => {
-      if (!this.highlighted) return;
-      const s = this.highlighted.sprite;
-      if (s.getBounds().contains(p.worldX, p.worldY)) this.openHighlighted();
+      // A click landing on the highlighted sprite opens it and stops there. It must never also
+      // start a walk, or opening a panel would send the avatar off across the floor behind it.
+      if (this.highlighted?.sprite.getBounds().contains(p.worldX, p.worldY)) { this.openHighlighted(); return; }
+      this.walkTo(p.worldX, p.worldY);
     });
   }
 
   buildMap(map: MapDimensions): void {
     if (!this.ready) return;
+    // blockedTiles (blocked.ts) is the single source of truth for collision: border, divider and
+    // every cubicle wall tile, doorways left open. CubicleLayer draws its lighter partition tint
+    // from the exact same function and the same inputs, so the tilemap built here (what the
+    // avatar actually collides with) and what CubicleLayer draws can never disagree.
+    const blocked = blockedTiles(map, this.store.state.cubicles);
     const data: number[][] = [];
-    const doorTop = Math.floor(map.height / 2) - 1;
     for (let y = 0; y < map.height; y++) {
       const row: number[] = [];
-      for (let x = 0; x < map.width; x++) {
-        const border = x === 0 || y === 0 || x === map.width - 1 || y === map.height - 1;
-        const divider = x === map.dividerX && !(y >= doorTop && y < doorTop + 3);
-        row.push(border || divider ? 1 : 0);
-      }
+      for (let x = 0; x < map.width; x++) row.push(blocked.has(`${x},${y}`) ? 1 : 0);
       data.push(row);
     }
     this.collider?.destroy();
@@ -112,6 +128,9 @@ export class WorldScene extends Phaser.Scene {
   update() {
     if (!this.ready) return;
     this.avatarRef.update();
+    // After the avatar, so a movement key held this frame has already cancelled the walk via
+    // onMovementKey above; this call is what stops a walk when a text field takes focus instead.
+    this.walker.update();
     this.minimap.update(this.avatarRef.position);
 
     const { x, y } = this.avatarRef.position;
@@ -170,9 +189,33 @@ export class WorldScene extends Phaser.Scene {
     this.panel.open(t);
   }
 
+  /**
+   * Click to move: route the avatar from where it stands to the clicked tile, around walls, cubicle
+   * partitions and shelves. Does nothing at all when there is no route -- the click landed inside a
+   * wall, or on a tile sealed off from the avatar -- rather than walking as far as it can, because a
+   * partial walk toward somewhere unreachable looks like the game misread the click.
+   */
+  private walkTo(worldX: number, worldY: number): void {
+    // A click on the canvas while a form has focus is the user reaching for the world again; the
+    // blur has not landed yet this frame, and WalkDriver.update() would cancel the walk on the next
+    // one anyway. Bail rather than start something that is about to be thrown away.
+    if (isTextEntryFocused()) return;
+    const { x, y } = this.avatarRef.position;
+    const blocked = pathfindingBlockedTiles(this.store.state.map, this.store.state.cubicles, this.store.state.notes);
+    const path = findPath(tileForWorldPoint(x, y), tileForWorldPoint(worldX, worldY), blocked);
+    if (!path) return;
+    // walkToNote's glide tweens the same sprite. Stop it, or the two fight over x/y for as long as
+    // they overlap and the avatar visibly stutters between the two destinations.
+    this.glideTween?.stop();
+    this.walker.walk(path);
+  }
+
   walkToNote(noteId: string) {
     const shelf = this.libraryLayer.shelves.get(noteId);
     if (!shelf) return;
+    // The mirror of walkTo's glideTween stop: a panel-driven glide takes the sprite over from any
+    // click-to-move walk still running, instead of the two tweening it in opposite directions.
+    this.walker.cancel();
     // Do not disable the avatar's physics body for the glide: a tween that never completes (the
     // scene is torn down, the target moves, or a second walkToNote interrupts this one) would
     // otherwise leave the body permanently disabled and the avatar stuck. Just tween the sprite,

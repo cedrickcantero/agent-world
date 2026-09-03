@@ -157,4 +157,26 @@ describe('WorldStore', () => {
     expect(msgs[0].type).toBe('map');
     expect(msgs[0].desks).toEqual(store.snapshot().desks);
   });
+
+  it('carries a cubicle for the configured project in the snapshot', () => {
+    const a = new FakeAgents(); const v = new FakeVault();
+    const projects = [{ id: '/w/p1', name: 'p1', path: '/w/p1' }];
+    const store = new WorldStore(a as any, v as any, projects);
+    const cubicles = store.snapshot().cubicles;
+    expect(cubicles).toHaveLength(1);
+    expect(cubicles[0].projectId).toBe('/w/p1');
+  });
+
+  it('carries cubicles on a map message caused by a growing agent group', () => {
+    const a = new FakeAgents(); const v = new FakeVault();
+    const projects = [{ id: '/w/p1', name: 'p1', path: '/w/p1' }];
+    const store = new WorldStore(a as any, v as any, projects);
+    const msgs: any[] = [];
+    store.on('message', (m) => msgs.push(m));
+    a.list = Array.from({ length: 30 }, (_, i) => agent(`s${i}`, 'other'));
+    a.emit('upsert', a.list[0]);
+    expect(msgs[0].type).toBe('map');
+    expect(msgs[0].cubicles).toHaveLength(1);
+    expect(msgs[0].cubicles).toEqual(store.snapshot().cubicles);
+  });
 });

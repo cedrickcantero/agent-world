@@ -1,5 +1,5 @@
 import Phaser from 'phaser';
-import { TILE, type Note } from '@agent-world/shared';
+import { LIBRARY_GAP, TILE, type Note } from '@agent-world/shared';
 import type { Store, StoreEvent } from '../state/store.js';
 import type { Overlay } from '../ui/overlay.js';
 import { ShelfSprite } from './ShelfSprite.js';
@@ -7,8 +7,6 @@ import { LinkLayer } from './LinkLayer.js';
 import { LIBRARY_FOCUS_RADIUS, NOTE_NAME_CAP } from './config.js';
 import { pickNearest } from './agentLayer.js';
 import { shortFolderLabel } from '../ui/labels.js';
-
-const LIB_X = 25;
 
 // `title` carries the folder's full path (or the vault name, for the root group), so relabel()
 // can put it on a title attribute for hover -- `name` alone is the short, collision-resolved
@@ -208,7 +206,13 @@ export class LibraryLayer {
     for (const id of this.labelIds) this.overlay.remove(id);
     this.labelIds.clear();
     const vaultName = new Map(this.store.state.vaults.map((v) => [v.id, v.name]));
-    const { labels, signs } = computeLibraryLabels(notes, vaultName, LIB_X, TILE);
+    // The library sits at dividerX + LIBRARY_GAP, not a fixed tile index: the divider itself
+    // moves when the server's office cubicle block grows past its minimum width (more than one
+    // or two configured projects), and a hardcoded column here silently detaches the vault signs
+    // from their shelves once that happens, since the shelves themselves come from the server at
+    // their true position.
+    const libX = this.store.state.map.dividerX + LIBRARY_GAP;
+    const { labels, signs } = computeLibraryLabels(notes, vaultName, libX, TILE);
     // name/title pass through raw, matching every other overlay.set() call in this file (see
     // sync()): Overlay's sinks are textContent/the title property, both plain text, never
     // innerHTML, so pre-escaping here would show literal `&#39;` etc. instead of the real

@@ -78,6 +78,81 @@ describe('Avatar.update', () => {
     expect(sprite.velocity).toEqual({ x: -WALK_SPEED, y: 0 });
   });
 
+  // Click-to-move and walkToNote both tween the sprite's x/y directly and leave velocity at zero,
+  // so the keyless branch of update() is the only thing that can animate them. Without this the
+  // character slid across the floor in its idle frame for the whole walk.
+  it('plays the walk animation in the direction an external tween is moving the sprite', () => {
+    const { scene, sprite } = fakeScene();
+    const avatar = new Avatar(scene, 0, 0);
+    avatar.update();
+    sprite.anims.play.mockClear();
+    sprite.anims.stop.mockClear();
+
+    sprite.x = 4; // a tween step to the right, no key held
+    avatar.update();
+
+    expect(sprite.anims.play).toHaveBeenCalledWith('c8-walk-2', true);
+    expect(sprite.anims.stop).not.toHaveBeenCalled();
+  });
+
+  it('faces the way a vertical tween is moving the sprite', () => {
+    const { scene, sprite } = fakeScene();
+    const avatar = new Avatar(scene, 0, 0);
+    avatar.update();
+    sprite.anims.play.mockClear();
+
+    sprite.y = -4; // upward
+    avatar.update();
+
+    expect(sprite.anims.play).toHaveBeenCalledWith('c8-walk-3', true);
+  });
+
+  // The epsilon exists for this: arcade physics nudges a body resting against a collider by
+  // sub-pixel amounts, and a standing avatar must keep standing.
+  it('stays idle when the sprite only drifts by a sub-pixel amount', () => {
+    const { scene, sprite } = fakeScene();
+    const avatar = new Avatar(scene, 0, 0);
+    avatar.update();
+    sprite.anims.play.mockClear();
+
+    sprite.x = 0.1;
+    avatar.update();
+
+    expect(sprite.anims.play).not.toHaveBeenCalled();
+    expect(sprite.anims.stop).toHaveBeenCalled();
+  });
+
+  it('lets a held key win over a tween moving the sprite the other way', () => {
+    const { scene, wasd, sprite } = fakeScene();
+    const avatar = new Avatar(scene, 0, 0);
+    avatar.update();
+    sprite.anims.play.mockClear();
+
+    sprite.x = -4;      // a walk still tweening left
+    wasd.D.isDown = true; // while the user holds right
+    avatar.update();
+
+    expect(sprite.velocity).toEqual({ x: WALK_SPEED, y: 0 });
+    expect(sprite.anims.play).toHaveBeenCalledWith('c8-walk-2', true);
+  });
+
+  // WorldScene assigns this to WalkDriver.cancel(). It fires on every frame a key is held, not only
+  // on the press, so a walk started while the key was already down is cancelled too.
+  it('notifies onMovementKey every frame a movement key is held', () => {
+    const { scene, wasd } = fakeScene();
+    const avatar = new Avatar(scene, 0, 0);
+    const cancel = vi.fn();
+    avatar.onMovementKey = cancel;
+
+    avatar.update();
+    expect(cancel).not.toHaveBeenCalled();
+
+    wasd.W.isDown = true;
+    avatar.update();
+    avatar.update();
+    expect(cancel).toHaveBeenCalledTimes(2);
+  });
+
   // capture is what makes Phaser call preventDefault on a key, which is why arrow presses never
   // reached the caret of a focused input. The keys are still registered, just never captured.
   it('clears the keyboard captures it registered', () => {

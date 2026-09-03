@@ -24,7 +24,7 @@ describe('resolveProjectFilter', () => {
 });
 
 describe('TopBar', () => {
-  const state = (): WorldState => ({ agents: [], notes: [], vaults: [{ id: 'V', name: 'V', path: '/v', noteCount: 1 }], desks: [], links: [], parseFailures: 0, map: { width: 51, height: 20, dividerX: 23 } });
+  const state = (): WorldState => ({ agents: [], notes: [], vaults: [{ id: 'V', name: 'V', path: '/v', noteCount: 1 }], desks: [], cubicles: [], links: [], parseFailures: 0, map: { width: 51, height: 20, dividerX: 23 } });
 
   // parseFailures is how transcript format drift gets noticed instead of agents silently freezing.
   // A session that starts clean and drifts later must move the counter without a page reload, so
@@ -41,7 +41,7 @@ describe('TopBar', () => {
     store.apply({
       type: 'map',
       map: { width: 51, height: 22, dividerX: 23 },
-      agents: [], notes: [], desks: [],
+      agents: [], notes: [], desks: [], cubicles: [],
       links: [],
       vaults: [{ id: 'V', name: 'V', path: '/v', noteCount: 2 }],
       parseFailures: 3,
@@ -67,7 +67,7 @@ describe('TopBar', () => {
     store.apply({
       type: 'map',
       map: { width: 51, height: 22, dividerX: 23 },
-      agents: [], notes: [], desks: [desk('/w/p1')],
+      agents: [], notes: [], desks: [desk('/w/p1')], cubicles: [],
       links: [], vaults: [], parseFailures: 0,
     });
     expect(root.textContent).toContain('1 project');
@@ -95,7 +95,7 @@ describe('TopBar', () => {
 // ten minutes having never been seen.
 describe('TopBar: pending approvals', () => {
   const state = (agents: any[] = []): WorldState =>
-    ({ agents, notes: [], vaults: [], desks: [], links: [], parseFailures: 0, map: { width: 51, height: 20, dividerX: 23 } });
+    ({ agents, notes: [], vaults: [], desks: [], cubicles: [], links: [], parseFailures: 0, map: { width: 51, height: 20, dividerX: 23 } });
 
   function setup() {
     const root = document.createElement('div');

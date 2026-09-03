@@ -26,7 +26,7 @@ afterEach(() => { for (const el of made) el.remove(); made.length = 0; });
 function harness(notes: Note[]) {
   const store = new Store();
   const state: WorldState = {
-    agents: [], desks: [], links: [], parseFailures: 0, map: { width: 51, height: 20, dividerX: 23 },
+    agents: [], desks: [], cubicles: [], links: [], parseFailures: 0, map: { width: 51, height: 20, dividerX: 23 },
     vaults: [{ id: 'v1', name: 'v1', path: '/v1', noteCount: notes.length }], notes,
   };
   store.state = state;

@@ -14,6 +14,7 @@ const state: WorldState = {
   notes: [{ id: 'Notes/overview', vaultId: 'Notes', title: 'overview', folder: '', relPath: 'overview.md', frontmatter: { type: 'hub' }, position: { x: 25 * TILE + TILE / 2, y: 5 * TILE + TILE / 2 } }],
   vaults: [{ id: 'Notes', name: 'Notes', path: '/v/Notes', noteCount: 1 }],
   desks: [{ id: '/w/demo', name: 'demo', path: '/w/demo', position: { x: 6 * TILE + TILE / 2, y: 2 * TILE + TILE / 2 } }],
+  cubicles: [],
   links: [], parseFailures: 0, map: { width: 51, height: 20, dividerX: 23 },
 };
 

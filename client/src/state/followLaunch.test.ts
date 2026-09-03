@@ -9,7 +9,7 @@ const agent = (id: string): Agent => ({
 });
 
 const state = (agents: Agent[]): WorldState =>
-  ({ agents, notes: [], vaults: [], desks: [], links: [], parseFailures: 0, map: { width: 51, height: 20, dividerX: 23 } });
+  ({ agents, notes: [], vaults: [], desks: [], cubicles: [], links: [], parseFailures: 0, map: { width: 51, height: 20, dividerX: 23 } });
 
 describe('followLaunch', () => {
   // agent:launched arrives the moment the SDK reports a session id, which is before the transcript
