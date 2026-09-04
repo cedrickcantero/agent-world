@@ -1,7 +1,53 @@
 // @vitest-environment jsdom
 import { describe, it, expect } from 'vitest';
-import { Minimap, colorForStatus, fitZoom } from './Minimap.js';
+import { Minimap, colorForStatus, containsPoint, fitZoom, worldPointIn } from './Minimap.js';
 import { Store } from '../state/store.js';
+
+// The minimap is a second camera drawn over the world, so WorldScene has to know when a click
+// belongs to it. Without this check a click on the panel also reached the floor behind it and
+// walked the avatar there (measured against the running app: 177px).
+describe('containsPoint', () => {
+  const cam = { x: 1050, y: 670, width: 220, height: 120 };
+
+  it('accepts a point inside the panel', () => {
+    expect(containsPoint(cam, 1160, 730)).toBe(true);
+  });
+
+  it('accepts the top-left corner and rejects the bottom-right one', () => {
+    // Half open, like every other rectangle test: the pixel at x + width belongs to what is next
+    // to the panel, not to the panel.
+    expect(containsPoint(cam, 1050, 670)).toBe(true);
+    expect(containsPoint(cam, 1270, 790)).toBe(false);
+  });
+
+  it('rejects points outside on every side', () => {
+    expect(containsPoint(cam, 1049, 730)).toBe(false);
+    expect(containsPoint(cam, 1160, 669)).toBe(false);
+    expect(containsPoint(cam, 1271, 730)).toBe(false);
+    expect(containsPoint(cam, 1160, 791)).toBe(false);
+  });
+});
+
+describe('worldPointIn', () => {
+  const cam = { x: 100, y: 50, width: 220, height: 120, zoom: 0.5, worldView: { x: 0, y: 0 } };
+
+  it('maps the panel top-left to the top-left of what it is showing', () => {
+    expect(worldPointIn(cam, 100, 50)).toEqual({ x: 0, y: 0 });
+  });
+
+  it('divides the offset within the panel by the minimap zoom', () => {
+    expect(worldPointIn(cam, 210, 110)).toEqual({ x: 220, y: 120 });
+  });
+
+  // The minimap is centred on the map, so its worldView usually starts at a negative coordinate on
+  // whichever axis the map does not fill: that offset has to be carried, or every click lands
+  // short.
+  it('carries a negative worldView origin', () => {
+    const offset = { ...cam, worldView: { x: -80, y: -125 } };
+    expect(worldPointIn(offset, 100, 50)).toEqual({ x: -80, y: -125 });
+    expect(worldPointIn(offset, 210, 110)).toEqual({ x: 140, y: -5 });
+  });
+});
 
 describe('colorForStatus', () => {
   it('maps each known agent status to its minimap dot color', () => {

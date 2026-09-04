@@ -63,6 +63,14 @@ html, body { margin: 0; height: 100%; background: #07080c; color: #cfd3dc; font-
 .ov.desk .name { font-size: 9px; color: #565f74; opacity: 0.7; max-width: 42px; }
 .ov.desk.occupied .name { opacity: 0.3; }
 
+/* A cubicle nameplate hangs on the room's top wall, centred on it, and is meant to be read from
+   the corridor outside: brighter and wider than the desk label (.ov.desk .name above), which is
+   sized to be read only from the next tile over and dims further when a character is sitting
+   there. translateX(-50%) centres it on the wall, and the negative top pulls it onto the wall tile
+   rather than hanging it below. The 220px cap matches the folder and vault labels; a 13-tile room
+   is 416px wide at zoom 1, so a project name never overhangs its own walls. */
+.ov.cubicle .name { top: -6px; font-size: 10px; letter-spacing: .14em; color: #6f7b96; text-transform: uppercase; max-width: 220px; }
+
 #ui { position: fixed; inset: 0; pointer-events: none; }
 #ui > * { pointer-events: auto; }
 #topbar { position: absolute; left: 0; right: 0; top: 0; display: flex; align-items: center; gap: 12px; padding: 6px 14px; background: #0d0f16e6; border-bottom: 1px solid #1d2230; font-size: 12px; }

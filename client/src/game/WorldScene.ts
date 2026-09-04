@@ -33,6 +33,12 @@ export class WorldScene extends Phaser.Scene {
   private highlighted: AgentSprite | ShelfSprite | null = null;
   private keyE!: Phaser.Input.Keyboard.Key;
   private keyEsc!: Phaser.Input.Keyboard.Key;
+  private keySpace!: Phaser.Input.Keyboard.Key;
+  // True while the camera has been sent somewhere by a minimap click and is no longer following
+  // the avatar. Tracked rather than read back off the camera because Phaser exposes no "is
+  // following" flag, and calling startFollow again on an already-following camera restarts its lerp
+  // and makes a stationary camera visibly twitch every frame.
+  private freeLook = false;
   private glideTween?: Phaser.Tweens.Tween;
   private walker!: WalkDriver;
   private minimap!: Minimap;
@@ -57,8 +63,11 @@ export class WorldScene extends Phaser.Scene {
     this.walker = new WalkDriver(this.avatarRef);
     // The keyboard always wins: holding any movement key drops an in-flight click-to-move walk on
     // the spot. Assigned here rather than passed to either constructor because each of the two
-    // needs the other to already exist -- see Avatar.onMovementKey's own comment.
-    this.avatarRef.onMovementKey = () => this.walker.cancel();
+    // needs the other to already exist -- see Avatar.onMovementKey's own comment. Driving the
+    // character also ends free look: wanting to move is wanting to see what you are moving, and it
+    // means a user who looked away and cannot find their character gets back by doing the most
+    // obvious possible thing rather than having to know a key.
+    this.avatarRef.onMovementKey = () => { this.walker.cancel(); this.followAvatar(); };
     this.cameras.main.setZoom(ZOOM_DEFAULT).startFollow(this.avatarRef.sprite, true, 0.12, 0.12).setRoundPixels(true);
     this.input.on('wheel', (_p: unknown, _o: unknown, _dx: number, dy: number) => {
       const z = Phaser.Math.Clamp(this.cameras.main.zoom - dy * 0.001, ZOOM_MIN, ZOOM_MAX);
@@ -76,7 +85,7 @@ export class WorldScene extends Phaser.Scene {
     // Purely visual, like DeskLayer above: no physics group and no collider of its own. Collision
     // for a cubicle wall comes from the tilemap built in buildMap() below, which marks the same
     // tiles blocked via blockedTiles() -- see cubicleLayer.ts's own doc for why.
-    this.cubicleLayer = new CubicleLayer(this, this.store);
+    this.cubicleLayer = new CubicleLayer(this, this.store, this.overlay);
     this.minimap = new Minimap(this, this.store);
     this.store.on((e) => { if (e.type === 'snapshot' || e.type === 'map') this.buildMap(this.store.state.map); });
     this.buildMap(this.store.state.map);
@@ -88,13 +97,51 @@ export class WorldScene extends Phaser.Scene {
     // empty.
     this.keyE = this.input.keyboard!.addKey('E', false);
     this.keyEsc = this.input.keyboard!.addKey('ESC', false);
+    // Space recentres on the avatar without moving it, for looking around and coming straight back.
+    // Registered with capture off like every other key here, so a space typed into a form still
+    // reaches the field.
+    this.keySpace = this.input.keyboard!.addKey('SPACE', false);
     this.input.keyboard!.clearCaptures();
     this.input.on('pointerdown', (p: Phaser.Input.Pointer) => {
+      // Left button only. Phaser fires pointerdown for every button, so without this a right click
+      // walked the avatar (or opened a panel) at the same time as the browser's own context menu
+      // came up over the canvas, which is not a thing the user asked for with either gesture. The
+      // context menu itself is deliberately left alone rather than suppressed: nothing in this app
+      // binds right click, so taking away the browser's own menu would only remove a capability.
+      if (!p.leftButtonDown()) return;
+      // The minimap is a second camera drawn OVER the world, so a click on it is not a click on the
+      // floor beneath it and must never fall through to one. Checked first, before anything else
+      // this handler does. p.x/p.y are game canvas coordinates, the same space the minimap camera's
+      // own viewport rectangle is in.
+      if (this.minimap.contains(p.x, p.y)) { this.lookAt(this.minimap.worldPointAt(p.x, p.y)); return; }
       // A click landing on the highlighted sprite opens it and stops there. It must never also
       // start a walk, or opening a panel would send the avatar off across the floor behind it.
       if (this.highlighted?.sprite.getBounds().contains(p.worldX, p.worldY)) { this.openHighlighted(); return; }
       this.walkTo(p.worldX, p.worldY);
     });
+  }
+
+  /**
+   * Sends the camera to a point on the map without moving the avatar: the minimap click. The camera
+   * stops following and is centred there, still clamped to the world bounds set in buildMap, so a
+   * click on the very edge of the minimap shows the edge of the map rather than empty space past
+   * it.
+   */
+  private lookAt(point: { x: number; y: number }): void {
+    this.freeLook = true;
+    this.cameras.main.stopFollow();
+    this.cameras.main.centerOn(point.x, point.y);
+  }
+
+  /**
+   * Puts the camera back on the avatar. A no-op unless free look is actually on, because
+   * startFollow restarts the lerp every time it is called, and calling it every frame from update()
+   * would leave a standing camera permanently twitching toward its own target.
+   */
+  private followAvatar(): void {
+    if (!this.freeLook) return;
+    this.freeLook = false;
+    this.cameras.main.startFollow(this.avatarRef.sprite, true, 0.12, 0.12);
   }
 
   buildMap(map: MapDimensions): void {
@@ -160,9 +207,11 @@ export class WorldScene extends Phaser.Scene {
     // button, so neither dismissal depends on this path.
     const eJustDown = Phaser.Input.Keyboard.JustDown(this.keyE);
     const escJustDown = Phaser.Input.Keyboard.JustDown(this.keyEsc);
+    const spaceJustDown = Phaser.Input.Keyboard.JustDown(this.keySpace);
     if (!isTextEntryFocused()) {
       if (eJustDown) this.openHighlighted();
       if (escJustDown) this.panel?.close();
+      if (spaceJustDown) this.followAvatar();
     }
 
     // A shelf's note name (and its links) stay visible outside the focus radius when it is the
@@ -200,6 +249,9 @@ export class WorldScene extends Phaser.Scene {
     // blur has not landed yet this frame, and WalkDriver.update() would cancel the walk on the next
     // one anyway. Bail rather than start something that is about to be thrown away.
     if (isTextEntryFocused()) return;
+    // Same reasoning as the movement key: choosing where to walk is choosing what to watch, so a
+    // click-to-move click also brings the camera home.
+    this.followAvatar();
     const { x, y } = this.avatarRef.position;
     const blocked = pathfindingBlockedTiles(this.store.state.map, this.store.state.cubicles, this.store.state.notes);
     const path = findPath(tileForWorldPoint(x, y), tileForWorldPoint(worldX, worldY), blocked);

@@ -20,7 +20,20 @@ async function openAgentPanel(page: Page) {
   // head 8 / tail 4 chars): 'fixture-agent' is 13 chars, one over the 12-char threshold, so it
   // renders as 'fixture-…gent'. Assert the truncated form actually shown, not the raw name.
   await expect(page.locator('.ov .name', { hasText: 'fixture-…gent' })).toBeVisible();
-  await page.locator('canvas').click({ position: { x: 640, y: 400 } });
+  // Clicks the tile the avatar is already standing on. The click is only here to put focus on the
+  // page so the keys below reach the game, but a canvas click now also means "walk here"
+  // (WorldScene.walkTo), and an arbitrary point started a walk that raced the ArrowDown press:
+  // where the avatar ended up depended on how far the walk had got before the key cancelled it.
+  // findPath returns an empty path for the tile you are already on, so this focuses and provably
+  // moves nothing. Computed from the camera rather than hardcoded, since the camera is clamped to
+  // the world bounds and follows the avatar, so the mapping is not fixed.
+  await page.locator('canvas').click({ position: await page.evaluate(() => {
+    const scene = (window as any).__app.scene;
+    const view = scene.cameras.main.worldView;
+    const rect = document.querySelector('canvas')!.getBoundingClientRect();
+    const at = scene.avatar.position;
+    return { x: ((at.x - view.x) / view.width) * rect.width, y: ((at.y - view.y) / view.height) * rect.height };
+  }) });
   await page.keyboard.down('ArrowDown');
   await page.waitForTimeout(650);
   await page.keyboard.up('ArrowDown');

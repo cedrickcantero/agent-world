@@ -1,6 +1,7 @@
 import type Phaser from 'phaser';
-import { TILE, type Cubicle } from '@agent-world/shared';
+import { TILE, type Cubicle, type Desk } from '@agent-world/shared';
 import type { Store, StoreEvent } from '../state/store.js';
+import type { Overlay } from '../ui/overlay.js';
 import { blockedTiles } from './blocked.js';
 
 // Lighter than the outer wall/divider texture (0x1a1f2e fill, WorldScene.create()'s tile 1) so a
@@ -12,12 +13,25 @@ const WALL_FILL = 0x2a3350, WALL_LINE = 0x3c4770;
 // DeskLayer's markers (depth 3) sit in: floor furniture and walls, never drawn over a character.
 const WALL_DEPTH = 2;
 
+// The room's own floor, one step lighter than the bare tilemap floor (0x07080c, WorldScene's tile
+// 0) and far darker than the wall above: the three read as floor < room < wall, in that order.
+// A cubicle is 13x16 tiles and the camera is usually zoomed in past the point where a whole one
+// fits on screen, so standing inside a room with no wall in frame gave no signal at all that you
+// were in someone's office; the tint is what carries that when the walls are off screen.
+const ROOM_FILL = 0x131a2e, ROOM_ALPHA = 0.6;
+// Below the walls (2) and the desk marker (3), above the tilemap floor (0): the tint is the floor
+// of the room, so everything that stands on that floor draws over it.
+const ROOM_DEPTH = 1;
+
 // One Graphics object per cubicle, redrawn wholesale on every sync() rather than diffed tile by
 // tile: a cubicle is at most 13x16 tiles, and this only ever runs on a snapshot or map event, not
 // per frame.
 class CubicleWalls {
   private readonly gfx: Phaser.GameObjects.Graphics;
+  private readonly floor: Phaser.GameObjects.Graphics;
   constructor(scene: Phaser.Scene) {
+    this.floor = scene.add.graphics();
+    this.floor.setDepth(ROOM_DEPTH);
     this.gfx = scene.add.graphics();
     this.gfx.setDepth(WALL_DEPTH);
   }
@@ -27,6 +41,12 @@ class CubicleWalls {
   // always a tile the avatar actually collides with, and the doorway gap drawn here is always the
   // one tile wide enough to walk through.
   draw(cubicle: Cubicle, blocked: ReadonlySet<string>) {
+    // The interior only: the wall ring is inset by one tile on every side, so the tint stops where
+    // the walls start and never paints over (or lightens) a wall tile.
+    this.floor.clear();
+    this.floor.fillStyle(ROOM_FILL, ROOM_ALPHA).fillRect(
+      (cubicle.x + 1) * TILE, (cubicle.y + 1) * TILE, (cubicle.w - 2) * TILE, (cubicle.h - 2) * TILE,
+    );
     this.gfx.clear();
     this.gfx.fillStyle(WALL_FILL, 1).lineStyle(1, WALL_LINE, 1);
     for (let x = cubicle.x; x < cubicle.x + cubicle.w; x++) {
@@ -44,7 +64,28 @@ class CubicleWalls {
     this.gfx.fillRect(x * TILE, y * TILE, TILE, TILE).strokeRect(x * TILE, y * TILE, TILE, TILE);
   }
 
-  destroy() { this.gfx.destroy(); }
+  destroy() { this.gfx.destroy(); this.floor.destroy(); }
+}
+
+/**
+ * Where a cubicle's nameplate hangs: centred on its top wall, which is the one edge of the ring
+ * that always faces the corridor above rather than the doorway (the doorway is always on the
+ * bottom wall, see server/src/layout.ts). Returned as a world point so the caller can hand it
+ * straight to Overlay.set, which projects world to screen itself.
+ */
+export function nameplatePoint(cubicle: Cubicle): { x: number; y: number } {
+  return { x: (cubicle.x + cubicle.w / 2) * TILE, y: (cubicle.y + 0.5) * TILE };
+}
+
+/**
+ * What a cubicle's nameplate reads. The name comes from the desk sharing its projectId, which is
+ * the same value on both (see the Cubicle doc in shared/src/types.ts). Falls back to the last
+ * segment of the id, so a cubicle whose desk has not arrived in the same snapshot still gets a
+ * readable plate instead of an empty one.
+ */
+export function nameplateText(cubicle: Cubicle, desks: readonly Desk[]): string {
+  const desk = desks.find((d) => d.id === cubicle.projectId);
+  return desk?.name ?? cubicle.projectId.split('/').filter(Boolean).pop() ?? cubicle.projectId;
 }
 
 /**
@@ -54,14 +95,18 @@ class CubicleWalls {
  * second Arcade physics group for cubicle walls, and guaranteeing the wall this layer draws and
  * the wall the avatar actually collides with can never disagree (see blocked.ts's own doc).
  *
- * The project's desk already carries its own name label (DeskLayer); a cubicle never adds a
- * second one.
+ * Each room also gets a floor tint and a nameplate on its top wall. The desk's own label
+ * (DeskLayer) is deliberately kept as well rather than replaced: the two answer different
+ * questions at different distances. The desk label is small, dim and capped to the desk spacing,
+ * so it is only readable standing next to the desk, and it fades further when a session is sitting
+ * there so the character's name wins. The nameplate is for the other case, walking a corridor and
+ * needing to know whose office this is without going in.
  */
 export class CubicleLayer {
   private readonly walls = new Map<string, CubicleWalls>();
   private off: () => void;
 
-  constructor(private scene: Phaser.Scene, private store: Store) {
+  constructor(private scene: Phaser.Scene, private store: Store, private overlay: Overlay) {
     this.off = store.on((e) => this.onEvent(e));
     this.sync();
   }
@@ -70,25 +115,38 @@ export class CubicleLayer {
     if (e.type === 'snapshot' || e.type === 'map') this.sync();
   }
 
+  private overlayId(projectId: string) { return `cubicle:${projectId}`; }
+
   private sync() {
-    const { cubicles, map } = this.store.state;
+    const { cubicles, desks, map } = this.store.state;
     const blocked = blockedTiles(map, cubicles);
     const live = new Set(cubicles.map((c) => c.projectId));
     for (const [id, w] of this.walls) {
       if (live.has(id)) continue;
       w.destroy();
       this.walls.delete(id);
+      this.overlay.remove(this.overlayId(id));
     }
     for (const c of cubicles) {
       let w = this.walls.get(c.projectId);
       if (!w) { w = new CubicleWalls(this.scene); this.walls.set(c.projectId, w); }
       w.draw(c, blocked);
+      // name and title pass through raw, like every other overlay.set() in this codebase: Overlay
+      // writes textContent and the title property, never innerHTML, so pre-escaping would show the
+      // entities literally. title carries the full project path, since two projects under
+      // different roots can share a directory name.
+      const desk = desks.find((d) => d.id === c.projectId);
+      this.overlay.set(this.overlayId(c.projectId), {
+        ...nameplatePoint(c), name: nameplateText(c, desks), title: desk?.path ?? c.projectId, cls: 'cubicle',
+      });
     }
   }
 
   destroy() {
     this.off();
-    for (const [, w] of this.walls) w.destroy();
+    // Overlay items too, matching what sync() removes for a cubicle that goes away: leaving them
+    // behind strands every nameplate on screen with nothing drawing or moving it.
+    for (const [id, w] of this.walls) { w.destroy(); this.overlay.remove(this.overlayId(id)); }
     this.walls.clear();
   }
 }

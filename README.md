@@ -42,8 +42,12 @@ Open http://localhost:5173. WASD or arrows move, scroll zooms, E opens the neare
 Clicking a floor tile walks the avatar there, routing around walls, cubicle partitions and shelves;
 a click with no route to it (inside a wall, or somewhere sealed off) does nothing rather than
 walking part of the way. Holding a movement key cancels a walk in progress: the keyboard always
-wins. Movement and those shortcuts are ignored while a text field has focus, so typing a prompt or a
-message never walks the avatar or opens a panel, and arrow keys move the caret.
+wins. Clicking the minimap looks at that part of the map without moving your character, and the box
+drawn on the minimap is what the main view is currently showing; Space brings the camera back, and
+so does moving your character by any means, so there is no way to get lost with the camera parked
+somewhere you cannot find. Only the left mouse button is bound: right click is left to the browser's
+own context menu. Movement and those shortcuts are ignored while a text field has focus, so typing a
+prompt or a message never walks the avatar or opens a panel, and arrow keys move the caret.
 
 Production: `npm run build` then `AGENT_WORLD_ENV=production npm start --workspace server` serves the
 built client at http://127.0.0.1:4310. The mode is that variable and nothing else: it defaults to
@@ -175,6 +179,13 @@ folder name beneath it. Point it at wherever your projects live and the floor be
 every one of them, not only the ones that happen to have a live session running right now.
 
     PROJECT_DIRS=~/Desktop/Workspace npm run dev
+
+Each desk sits inside its own cubicle: a walled room with a doorway in its bottom wall, a tinted
+floor, and the project's name on a plate across the top wall. The tint and the plate are both there
+for the zoomed-in case, where a 13x16 room is bigger than the screen and none of its walls are in
+frame: without them, standing in someone's office looked exactly like standing on open floor. The
+desk keeps its own small label as well, since that one is readable up close and dims when a
+character sits down, while the nameplate is what you read from the corridor outside.
 
 A session whose working directory matches one of those project paths sits at that project's desk
 instead of getting a separate slot on the floor, so a glance at the floor tells you which projects

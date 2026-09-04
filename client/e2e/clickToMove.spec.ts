@@ -83,6 +83,18 @@ test('holding a movement key cancels a walk in progress', async ({ page }) => {
   expect(later.x).toBeLessThan(target.x - TILE);
 });
 
+// Phaser fires pointerdown for every mouse button, so the walk has to be gated on the left one:
+// a right click used to start a walk at the same moment the browser opened its context menu.
+test('right clicking the floor does not move the avatar', async ({ page }) => {
+  await ready(page);
+  const before = await position(page);
+
+  await page.locator('canvas').click({ position: await screenFor(page, 12, 9), button: 'right' });
+
+  await page.waitForTimeout(600);
+  expect(await position(page)).toEqual(before);
+});
+
 // findPath returns null for a destination inside a wall, and walkTo does nothing at all with that
 // rather than walking as far as it can, which would look like the game misread the click.
 test('clicking a wall does not move the avatar', async ({ page }) => {

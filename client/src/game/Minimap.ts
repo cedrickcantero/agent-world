@@ -9,8 +9,45 @@ const W = 220, H = 120;
 // inventing a new one.
 const BG = 0x1d2230;
 const COLOR: Record<string, number> = { working: 0x8fe388, waiting: 0xffd166, idle: 0x8f97ab, starting: 0x8ec5ff, finished: 0x6a6a6a, offline: 0x4a4a4a };
+// The box showing what the main camera is currently looking at. Bright enough to find at a glance
+// against the minimap's own dark panel, but not brighter than the white avatar marker, which stays
+// the thing the eye should land on first.
+const VIEW_BOX = 0xd7dcea;
+
+/** The minimap camera's own screen rectangle, in game canvas coordinates. */
+export interface CamRect { x: number; y: number; width: number; height: number }
 
 // Pure helpers, extracted so they are testable without a Phaser scene.
+
+/**
+ * Whether a pointer landed on the minimap panel. WorldScene asks this BEFORE it does anything with
+ * a click, because the minimap is a second camera drawn over the world: without the check, a click
+ * meant for the minimap also reached the world underneath it and walked the avatar to whatever
+ * happened to be behind the panel (measured: a click on the far corner of the minimap walked the
+ * avatar 177px).
+ */
+export function containsPoint(cam: CamRect, screenX: number, screenY: number): boolean {
+  return screenX >= cam.x && screenX < cam.x + cam.width && screenY >= cam.y && screenY < cam.y + cam.height;
+}
+
+/**
+ * The world point under a pointer on the minimap. `worldView` is the world rectangle the minimap
+ * camera is showing (the whole map, since fitZoom sizes it to fit), so subtracting the camera's own
+ * screen offset and dividing by its zoom turns a click on the panel into the place on the map it
+ * points at. Pure and taking a plain object rather than calling Phaser's Camera.getWorldPoint, so
+ * the conversion this whole feature rests on is testable without a scene.
+ */
+export function worldPointIn(
+  cam: CamRect & { zoom: number; worldView: { x: number; y: number } },
+  screenX: number,
+  screenY: number,
+): { x: number; y: number } {
+  return {
+    x: cam.worldView.x + (screenX - cam.x) / cam.zoom,
+    y: cam.worldView.y + (screenY - cam.y) / cam.zoom,
+  };
+}
+
 export function colorForStatus(status: string): number {
   return COLOR[status] ?? 0xffffff;
 }
@@ -49,6 +86,12 @@ export class Minimap {
 
   private place() { this.cam.setPosition(this.scene.scale.width - W - 10, this.scene.scale.height - H - 10); }
 
+  /** True when a pointer at these game-canvas coordinates is over the minimap panel. */
+  contains(screenX: number, screenY: number): boolean { return containsPoint(this.cam, screenX, screenY); }
+
+  /** The world point a pointer on the minimap panel is pointing at. */
+  worldPointAt(screenX: number, screenY: number): { x: number; y: number } { return worldPointIn(this.cam, screenX, screenY); }
+
   resize(map: MapDimensions) {
     const w = map.width * TILE, h = map.height * TILE;
     this.cam.setZoom(fitZoom(map)).centerOn(w / 2, h / 2);
@@ -62,6 +105,13 @@ export class Minimap {
     for (const n of this.store.state.notes) { g.fillStyle(0x5a4a2a, 1); g.fillRect(n.position.x - r, n.position.y - r, r * 2, r * 2); }
     for (const a of this.store.state.agents) { g.fillStyle(colorForStatus(a.status), 1); g.fillCircle(a.position.x, a.position.y, r * 1.4); }
     g.fillStyle(0xffffff, 1); g.fillRect(avatar.x - r * 1.5, avatar.y - r * 1.5, r * 3, r * 3);
+    // What the main camera is looking at. Drawn last so it sits over the dots, and drawn always,
+    // not only while the camera is detached: the box is how you tell the two apart at a glance,
+    // since a following camera keeps it centred on the white avatar marker and a detached one does
+    // not. Line width is divided by the minimap's own zoom, which is tiny (the whole map is
+    // squeezed into 220x120), so a plain 1px line would render thinner than a pixel and vanish.
+    const view = this.scene.cameras.main.worldView;
+    g.lineStyle(Math.max(1, 2 / z), VIEW_BOX, 0.85).strokeRect(view.x, view.y, view.width, view.height);
   }
 
   // The resize listener closes over this instance, so leaving it attached would keep a destroyed
