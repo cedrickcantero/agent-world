@@ -45,8 +45,12 @@ walking part of the way. Holding a movement key cancels a walk in progress: the 
 wins. Clicking the minimap looks at that part of the map without moving your character, and the box
 drawn on the minimap is what the main view is currently showing; Space brings the camera back, and
 so does moving your character by any means, so there is no way to get lost with the camera parked
-somewhere you cannot find. Only the left mouse button is bound: right click is left to the browser's
-own context menu. Movement and those shortcuts are ignored while a text field has focus, so typing a
+somewhere you cannot find. Dragging with the middle button grabs the map and pulls it around, and
+holding the pointer against an edge of the window pans that way. Edge pan waits for the pointer to
+rest there for a moment first, and never fires over the top bar, the detail panel, the launch modal
+or the minimap: in a window, unlike a fullscreen game, the canvas edge is also the way to the tab
+strip and the dock, so a pointer merely passing through must not drag the camera with it. Right
+click is left alone, for the browser's own context menu. Movement and those shortcuts are ignored while a text field has focus, so typing a
 prompt or a message never walks the avatar or opens a panel, and arrow keys move the caret.
 
 Production: `npm run build` then `AGENT_WORLD_ENV=production npm start --workspace server` serves the

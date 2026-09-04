@@ -18,6 +18,10 @@ const position = (page: Page) => page.evaluate(() => (window as any).__app.scene
 async function ready(page: Page) {
   await page.goto('/');
   await expect(page.locator('#topbar')).toContainText('1 working');
+  // The topbar renders from the store, which fills in as soon as the websocket snapshot lands, and
+  // that can beat Phaser's own create(). Wait for the avatar to actually exist before touching the
+  // scene, or an early test reads `undefined` off a scene that is not built yet.
+  await page.waitForFunction(() => !!(window as any).__app?.scene?.avatar);
 }
 
 /** Clicks the right-hand side of the minimap, which points at the far side of the map. */
@@ -57,6 +61,72 @@ test('space brings the camera back to the avatar without moving it', async ({ pa
   // startFollow lerps, so the camera slides home over several frames rather than snapping.
   await expect.poll(async () => Math.round((await camScroll(page)).x), { timeout: 5000 }).toBe(Math.round(homeCam.x));
   expect(await position(page)).toEqual(homeAvatar);
+});
+
+test('dragging with the middle button pans the camera without moving the avatar', async ({ page }) => {
+  await ready(page);
+  const beforeCam = await camScroll(page);
+  const beforeAvatar = await position(page);
+
+  // Grab in the middle of the canvas, well away from both edge zones and the minimap, and pull
+  // left: the map comes with the pointer, so the camera scrolls right.
+  await page.mouse.move(640, 400);
+  await page.mouse.down({ button: 'middle' });
+  await page.mouse.move(440, 400);
+  await page.mouse.up({ button: 'middle' });
+  await page.waitForTimeout(200);
+
+  const afterCam = await camScroll(page);
+  expect(afterCam.x).toBeGreaterThan(beforeCam.x + 100);
+  expect(await position(page)).toEqual(beforeAvatar);
+});
+
+test('holding the pointer at an edge pans the camera, and space brings it back', async ({ page }) => {
+  await ready(page);
+  const homeCam = await camScroll(page);
+  const homeAvatar = await position(page);
+
+  // Right edge, vertically centred so this is nowhere near the minimap in the bottom-right corner.
+  await page.mouse.move(1276, 400);
+  await page.waitForTimeout(900);
+
+  expect((await camScroll(page)).x).toBeGreaterThan(homeCam.x + 100);
+  expect(await position(page)).toEqual(homeAvatar);
+
+  // Move off the edge first, or the pan would immediately fight the recentre.
+  await page.mouse.move(640, 400);
+  await page.keyboard.down('Space');
+  await page.waitForTimeout(120);
+  await page.keyboard.up('Space');
+  await expect.poll(async () => Math.round((await camScroll(page)).x), { timeout: 5000 }).toBe(Math.round(homeCam.x));
+});
+
+// The dwell is the whole defence against accidental pans in a browser window, where the canvas edge
+// is also the route to the tab strip and the dock.
+test('crossing the edge zone without stopping does not pan', async ({ page }) => {
+  await ready(page);
+  const homeCam = await camScroll(page);
+
+  // Out to the edge and straight back, well inside the dwell time.
+  await page.mouse.move(640, 400);
+  await page.mouse.move(1276, 400);
+  await page.mouse.move(640, 400);
+  await page.waitForTimeout(600);
+
+  expect(await camScroll(page)).toEqual(homeCam);
+});
+
+// The minimap sits in the bottom-right corner, exactly where two edge zones meet, so without an
+// explicit check reaching for it would pan the camera on the way.
+test('resting the pointer over the minimap does not edge pan', async ({ page }) => {
+  await ready(page);
+  const homeCam = await camScroll(page);
+  const r = await minimapRect(page);
+
+  await page.mouse.move(r.x + r.width - 4, r.y + r.height - 4);
+  await page.waitForTimeout(900);
+
+  expect(await camScroll(page)).toEqual(homeCam);
 });
 
 // Wanting to move is wanting to see what you are moving, so driving the character ends free look.

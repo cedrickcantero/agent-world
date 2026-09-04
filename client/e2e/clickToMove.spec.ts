@@ -35,6 +35,10 @@ async function screenFor(page: Page, tileX: number, tileY: number) {
 async function ready(page: Page) {
   await page.goto('/');
   await expect(page.locator('#topbar')).toContainText('1 working');
+  // The topbar renders from the store, which fills in as soon as the websocket snapshot lands, and
+  // that can beat Phaser's own create(). Wait for the avatar to actually exist before touching the
+  // scene, or an early test reads `undefined` off a scene that is not built yet.
+  await page.waitForFunction(() => !!(window as any).__app?.scene?.avatar);
 }
 
 async function clickTile(page: Page, tileX: number, tileY: number) {

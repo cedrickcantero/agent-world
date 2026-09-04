@@ -11,6 +11,7 @@ import { CubicleLayer } from './cubicleLayer.js';
 import { blockedTiles } from './blocked.js';
 import { WalkDriver, pathfindingBlockedTiles, tileForWorldPoint } from './clickToMove.js';
 import { findPath } from './pathfinding.js';
+import { EDGE_DWELL_MS, EDGE_SPEED, dragPanDelta, edgePanDirection } from './cameraPan.js';
 import { AgentSprite } from './AgentSprite.js';
 import { ShelfSprite } from './ShelfSprite.js';
 import { chooseInteractionTarget } from './interaction.js';
@@ -39,6 +40,13 @@ export class WorldScene extends Phaser.Scene {
   // following" flag, and calling startFollow again on an already-following camera restarts its lerp
   // and makes a stationary camera visibly twitch every frame.
   private freeLook = false;
+  // Where the pointer was on the previous frame of a middle-button drag, or undefined when no drag
+  // is in progress.
+  private dragFrom?: { x: number; y: number };
+  // When the pointer entered the edge zone, or 0 while it is outside. Edge pan only engages once it
+  // has stayed there for EDGE_DWELL_MS, which is what keeps a pointer merely passing through on its
+  // way to the tab strip or the dock from dragging the camera with it.
+  private edgeSince = 0;
   private glideTween?: Phaser.Tweens.Tween;
   private walker!: WalkDriver;
   private minimap!: Minimap;
@@ -119,6 +127,23 @@ export class WorldScene extends Phaser.Scene {
       if (this.highlighted?.sprite.getBounds().contains(p.worldX, p.worldY)) { this.openHighlighted(); return; }
       this.walkTo(p.worldX, p.worldY);
     });
+
+    // Middle button drags the map around. A separate handler from the left-button one above rather
+    // than another branch inside it: the two share no logic at all, and a middle drag deliberately
+    // never opens a panel, never walks, and never cares what is under the pointer.
+    this.input.on('pointerdown', (p: Phaser.Input.Pointer) => {
+      if (p.middleButtonDown()) this.dragFrom = { x: p.x, y: p.y };
+    });
+    this.input.on('pointermove', (p: Phaser.Input.Pointer) => {
+      if (!this.dragFrom) return;
+      // The button can come up outside the canvas, where no pointerup ever reaches us, so the live
+      // button state is checked on every move rather than trusted from the last event.
+      if (!p.middleButtonDown()) { this.dragFrom = undefined; return; }
+      const d = dragPanDelta(this.dragFrom, { x: p.x, y: p.y }, this.cameras.main.zoom);
+      this.dragFrom = { x: p.x, y: p.y };
+      this.panBy(d.x, d.y);
+    });
+    this.input.on('pointerup', () => { this.dragFrom = undefined; });
   }
 
   /**
@@ -138,6 +163,44 @@ export class WorldScene extends Phaser.Scene {
    * startFollow restarts the lerp every time it is called, and calling it every frame from update()
    * would leave a standing camera permanently twitching toward its own target.
    */
+  /**
+   * Moves the camera by a world-pixel delta, detaching it from the avatar. Shared by both pans.
+   * The camera clamps itself to the bounds set in buildMap, so a pan can never run off the map.
+   */
+  private panBy(dx: number, dy: number): void {
+    if (!dx && !dy) return;
+    if (!this.freeLook) { this.freeLook = true; this.cameras.main.stopFollow(); }
+    this.cameras.main.scrollX += dx;
+    this.cameras.main.scrollY += dy;
+  }
+
+  /**
+   * Edge pan, run once a frame. Every guard here exists because this is a window and not a
+   * fullscreen game, so the canvas edge is shared with real UI and with the browser itself:
+   *
+   * - `isOver` is false whenever the pointer is over a DOM element above the canvas, which covers
+   *   the top bar, the detail panel (docked to the full right edge, so it would otherwise make the
+   *   right edge pan while you read a note) and the launch modal, without this code having to know
+   *   any of their geometry.
+   * - The minimap is drawn ON the canvas as a second camera, not as DOM, so `isOver` says nothing
+   *   about it and it needs its own check: it sits in the bottom-right corner, exactly where two
+   *   edge zones meet, so without this reaching for it would pan the camera on the approach.
+   * - `document.hasFocus()` stops a background window panning under a pointer that is only resting
+   *   over it while the user works somewhere else.
+   * - A focused text field means the user is typing, and the world holds still while they do, the
+   *   same rule Avatar.update and WalkDriver.update already follow.
+   */
+  private edgePan(time: number, delta: number): void {
+    const p = this.input.activePointer;
+    const allowed = this.game.input.isOver && document.hasFocus() && !isTextEntryFocused() && !this.minimap.contains(p.x, p.y);
+    const dir = allowed ? edgePanDirection(p.x, p.y, this.scale.width, this.scale.height) : { x: 0, y: 0 };
+    if (!dir.x && !dir.y) { this.edgeSince = 0; return; }
+    if (!this.edgeSince) { this.edgeSince = time; return; }
+    if (time - this.edgeSince < EDGE_DWELL_MS) return;
+    const step = (EDGE_SPEED / this.cameras.main.zoom) * (delta / 1000);
+    this.panBy(dir.x * step, dir.y * step);
+  }
+
   private followAvatar(): void {
     if (!this.freeLook) return;
     this.freeLook = false;
@@ -172,9 +235,10 @@ export class WorldScene extends Phaser.Scene {
     this.minimap?.resize(map);
   }
 
-  update() {
+  update(time: number, delta: number) {
     if (!this.ready) return;
     this.avatarRef.update();
+    this.edgePan(time, delta);
     // After the avatar, so a movement key held this frame has already cancelled the walk via
     // onMovementKey above; this call is what stops a walk when a text field takes focus instead.
     this.walker.update();
