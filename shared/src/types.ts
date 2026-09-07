@@ -13,6 +13,32 @@ export interface Task {
   activeForm?: string;
 }
 
+export type WorldEventKind =
+  | 'permission:requested' | 'turn:ended' | 'session:ended' | 'agent:stalled';
+
+/**
+ * Something that happened to an agent which is worth telling a person about. Events fire on a
+ * status TRANSITION, never on a status, so a 1 Hz poll cannot raise the same event every second.
+ */
+export interface WorldEvent {
+  /** Stable across reconnects, so a re-sent pending permission prompt cannot notify twice. For a
+   *  permission event this is the requestId; for the rest it is `${agentId}:${kind}:${at}`. */
+  id: string;
+  kind: WorldEventKind;
+  agentId: string;
+  agentName: string;
+  project: string;
+  owned: boolean;
+  at: number;
+  /** permission:requested only. */
+  tool?: string;
+  requestId?: string;
+  /** The line a browser notification should show. Set by the server on the copy sent to exactly
+   *  one client, when the interrupt policy chose the client channel. Absent everywhere else, which
+   *  is what stops two open tabs from both notifying about the same event. */
+  interrupt?: string;
+}
+
 export interface Position { x: number; y: number }
 
 export interface Agent {
