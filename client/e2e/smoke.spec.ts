@@ -16,6 +16,9 @@ async function tap(page: Page, key: string) {
 // can assert on what is rendered inside it.
 async function openAgentPanel(page: Page) {
   await expect(page.locator('#topbar')).toContainText('1 working');
+  // The fixture refuses an unsigned control message, same as the real server, and both callers of
+  // this helper go on to send one. The token arrives asynchronously after the socket opens.
+  await page.waitForFunction(() => (window as any).__app?.net?.hasToken?.() === true);
   // The agent's overlay label is middle-truncated for display (truncateName in agentLayer.ts,
   // head 8 / tail 4 chars): 'fixture-agent' is 13 chars, one over the 12-char threshold, so it
   // renders as 'fixture-…gent'. Assert the truncated form actually shown, not the raw name.
@@ -124,6 +127,11 @@ test('typing into a form does not drive the world, and arrows reach the caret', 
   await page.locator('[data-launch]').click();
   const cwd = page.locator('#launch-panel [name=cwd]');
   await cwd.click();
+  // '1 working' only proves the websocket snapshot landed, which routinely beats Phaser's create():
+  // reading scene.avatar straight after it is a race, and it does lose under load. Every other spec
+  // waits for the avatar before touching the scene (see awareness.spec.ts's ready), and so does this
+  // one now.
+  await page.waitForFunction(() => !!(window as any).__app?.scene?.avatar);
   const before = await page.evaluate(() => (window as any).__app.scene.avatar.position);
 
   // Every one of w, a, s, d, e and space, typed for real.

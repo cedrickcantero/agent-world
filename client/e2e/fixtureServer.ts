@@ -1,7 +1,7 @@
 import { WebSocketServer } from 'ws';
 import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
-import type { ClientMessage, ServerMessage, WorldState } from '@agent-world/shared';
+import { CONTROL_MESSAGE_TYPES, type ClientMessage, type ServerMessage, type WorldState } from '@agent-world/shared';
 
 const TILE = 32;
 const FIXTURE_AGENT_ID = 'sess1';
@@ -19,10 +19,14 @@ const state: WorldState = {
 };
 
 // The real server hands the page a per-run control token, which the client then attaches to the
-// four control messages (see client/src/net/controlToken.ts). The fixture speaks the same
-// handshake, so the specs exercise the real path instead of a client that quietly has no token.
-// It does not enforce the token on the way back in: this is a fixture, and what the specs assert
-// is what the browser sends.
+// control messages (see client/src/net/controlToken.ts). The fixture speaks the same handshake, so
+// the specs exercise the real path instead of a client that quietly has no token.
+//
+// It also ENFORCES the token, exactly as the real server does. It used to accept anything, and
+// that hole is why the whole suite stayed green while the client had stopped signing agent:watch:
+// the fixture happily answered an unsigned message the real server would have refused, so watching
+// was dead in the running app and no test anywhere said so. A fixture that is laxer than the
+// server it stands in for is a fixture that certifies bugs.
 const CONTROL_TOKEN = `fixture-${randomUUID()}`;
 
 const http = createServer((req, res) => {
@@ -39,6 +43,10 @@ wss.on('connection', (ws) => {
   ws.send(JSON.stringify({ type: 'snapshot', state } satisfies ServerMessage));
   ws.on('message', (d) => {
     const m = JSON.parse(String(d)) as ClientMessage;
+    if (CONTROL_MESSAGE_TYPES.has(m.type) && (m as { token?: string }).token !== CONTROL_TOKEN) {
+      ws.send(JSON.stringify({ type: 'error', message: `${m.type} requires this server run's control token` } satisfies ServerMessage));
+      return;
+    }
     if (m.type === 'note:get') {
       ws.send(JSON.stringify({ type: 'note:body', id: m.id, html: '<h1>Overview</h1><p>fixture body</p>' } satisfies ServerMessage));
       return;

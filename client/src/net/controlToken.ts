@@ -1,8 +1,14 @@
-// The four messages that can start, steer or answer for an agent. They carry the server run's
-// control token; everything else on the socket is read-only and does not. Kept in step with
-// CONTROL_MESSAGE_TYPES in server/src/ws.ts.
-const CONTROL_MESSAGE_TYPES = new Set(['agent:launch', 'agent:send', 'agent:permission', 'agent:openTerminal']);
+import { CONTROL_MESSAGE_TYPES } from '@agent-world/shared';
 
+/**
+ * Whether this message type must carry the server run's control token.
+ *
+ * The list itself deliberately lives in @agent-world/shared, not here. This module used to hold a
+ * hand-written copy of the server's set, and when agent:watch was added to the server the copy was
+ * not updated: the client sent agent:watch with no token, the real server refused it, and watching
+ * was dead in the running app while every unit test and the e2e fixture (which checked no tokens)
+ * stayed green. One list, imported by both sides, is what makes that drift impossible.
+ */
 export function needsControlToken(type: string): boolean {
   return CONTROL_MESSAGE_TYPES.has(type);
 }

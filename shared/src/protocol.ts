@@ -28,11 +28,30 @@ export type ServerMessage =
   // something useful when it has not.
   | { type: 'agent:send:result'; agentId: string; ok: boolean; reason?: string };
 
-// The four control messages (launch, send, permission, openTerminal) carry the server run's
-// control token; the read-only ones do not. Optional in the type because the sender fills it in
-// centrally (client/src/net/wsClient.ts) rather than at every call site, and because a client that
-// could not fetch a token still has to be able to construct the message and be told no.
+// The control messages carry the server run's control token; the read-only ones do not. Optional
+// in the type because the sender fills it in centrally (client/src/net/wsClient.ts) rather than at
+// every call site, and because a client that could not fetch a token still has to be able to
+// construct the message and be told no.
 export type ControlToken = { token?: string };
+
+/**
+ * The exact set of client messages that must carry the control token. Four of them start, steer or
+ * answer for an agent (launch, send, permission, openTerminal); agent:watch is the fifth, and is
+ * gated because it writes server state that decides who gets interrupted.
+ *
+ * This is the ONLY copy on purpose. The client used to keep its own mirror of the server's list,
+ * and the two drifted the moment agent:watch was added: the server demanded a token, the client's
+ * mirror still named four types and sent none, and watching was silently dead in the running app
+ * while every test passed. Do not reintroduce a second list. Both server/src/ws.ts (which enforces
+ * the token) and client/src/net/controlToken.ts (which attaches it) read this one.
+ */
+export const CONTROL_MESSAGE_TYPES: ReadonlySet<string> = new Set([
+  'agent:launch',
+  'agent:send',
+  'agent:permission',
+  'agent:openTerminal',
+  'agent:watch',
+]);
 
 export type ClientMessage =
   | { type: 'note:get'; id: string }
@@ -44,4 +63,5 @@ export type ClientMessage =
   // and the read-only half of this socket has never required the token.
   | { type: 'client:presence'; focused: boolean; canNotify: boolean }
   // Token gated like the other four: it writes server state that changes who gets interrupted.
+  // See CONTROL_MESSAGE_TYPES below, which is what both sides actually read.
   | ({ type: 'agent:watch'; agentId: string; watch: boolean } & ControlToken);

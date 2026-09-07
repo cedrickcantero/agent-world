@@ -313,11 +313,16 @@ that point the origin check is not what is protecting anything.
 
 Allowing a missing `Origin` is what keeps non-browser clients (this repo's test suites, the
 Playwright fixture, curl) working, and in phase 1 that only exposed reads. Launching an agent is
-code execution as this user, in any directory, so the four control messages `agent:launch`,
-`agent:send`, `agent:permission` and `agent:openTerminal` additionally require a token generated
-once per server run. The page fetches it with `POST /control-token`, which does require a present,
-allowed `Origin` (a browser omits `Origin` on a same-origin GET, which is why it is a POST) and the
-same loopback `Host`. A control message with a missing or wrong token is refused and nothing runs.
+code execution as this user, in any directory, so the control messages `agent:launch`,
+`agent:send`, `agent:permission`, `agent:openTerminal` and `agent:watch` additionally require a
+token generated once per server run. That list lives once, as `CONTROL_MESSAGE_TYPES` in
+`shared/src/protocol.ts`, and both the server (which enforces the token) and the client (which
+attaches it) import it: a hand-written mirror on either side is how `agent:watch` was once gated by
+the server and never signed by the client.
+
+The page fetches the token with `POST /control-token`, which does require a present, allowed
+`Origin` (a browser omits `Origin` on a same-origin GET, which is why it is a POST) and the same
+loopback `Host`. A control message with a missing or wrong token is refused and nothing runs.
 Read-only messages are unchanged and need no token.
 
 What that does and does not protect:
@@ -330,6 +335,12 @@ What that does and does not protect:
   send an `Origin` header of its own choosing and read the token from `/control-token`, exactly as
   the page does. Closing that would mean refusing a missing `Origin` outright, which would lock out
   the test suites and the fixture.
+- `client:presence` is deliberately not token gated: it is a client describing itself, not an
+  action on an agent. It does now decide something, though, since the server routes a desktop
+  interrupt on it, so a local process that keeps reporting `{focused: true}` can silence every
+  desktop notification this server would otherwise raise. Nothing is lost: the event still reaches
+  every open tab, the attention queue and the character marker. Gating it would not help anyway,
+  for the reason in the bullet above.
 - The real boundary is the loopback bind and the OS user account: anything running as you, on this
   machine, can already run whatever it likes. Do not run this server on a machine where you do not
   trust every local process, and do not expose the port.

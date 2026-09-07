@@ -1,9 +1,16 @@
 import { describe, it, expect, vi } from 'vitest';
+import { CONTROL_MESSAGE_TYPES } from '@agent-world/shared';
 import { fetchControlToken, needsControlToken } from './controlToken.js';
 
 describe('needsControlToken', () => {
-  it('is true for exactly the four control messages', () => {
-    for (const t of ['agent:launch', 'agent:send', 'agent:permission', 'agent:openTerminal']) {
+  // Written against the shared list rather than a copy of it. A copy is precisely what went wrong:
+  // the server started gating agent:watch, this module's own list still named four types, and a
+  // test spelling those same four out again agreed with the bug.
+  it('is true for every message the server gates, agent:watch included', () => {
+    expect([...CONTROL_MESSAGE_TYPES].sort()).toEqual(
+      ['agent:launch', 'agent:openTerminal', 'agent:permission', 'agent:send', 'agent:watch'],
+    );
+    for (const t of CONTROL_MESSAGE_TYPES) {
       expect(needsControlToken(t)).toBe(true);
     }
   });

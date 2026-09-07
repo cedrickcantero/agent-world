@@ -47,7 +47,8 @@ export const DEV_CLIENT_PORT = 5173;
 // refused; a missing Origin is a non-browser client (this suite, the Playwright fixture client,
 // curl) and is allowed. Built here rather than in ws.ts so the dev origin lives in one place.
 // Because a missing Origin is allowed, this check alone cannot keep a local process off the
-// socket, which is why the four control messages additionally require a per-run token. ws.ts
+// socket, which is why the control messages (CONTROL_MESSAGE_TYPES in shared/src/protocol.ts)
+// additionally require a per-run token. ws.ts
 // passes devClientPort as 0 in production mode, where the Vite dev server is not the client, so
 // there is no reason to name a port the server does not own.
 export function allowedOrigins(port: number, devClientPort: number = DEV_CLIENT_PORT): Set<string> {

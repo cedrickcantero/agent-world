@@ -35,6 +35,13 @@ export function connect(store: Store, url = `${location.protocol === 'https:' ? 
       const out = needsControlToken(msg.type) ? { ...msg, token: token ?? undefined } : msg;
       ws.send(JSON.stringify(out));
     },
+    /**
+     * Whether this connection has already fetched the current run's control token. Nothing in the
+     * app reads this: it exists for the Playwright suite, which drives control messages straight
+     * through send() and must not fire one before the token has landed, because both the real
+     * server and the fixture refuse an unsigned control message.
+     */
+    hasToken() { return token !== null; },
     close() { closed = true; ws?.close(); },
   };
 }
