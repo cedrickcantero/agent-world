@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { WorldEvent } from '@agent-world/shared';
-import { LOG_MAX_AGE_MS, LOG_MAX_LINES, compact, foldLog, shouldCompact } from '../../src/history/log.js';
+import { LOG_MAX_AGE_MS, LOG_MAX_LINES, LOG_TARGET_LINES, compact, fitToBudget, foldLog, shouldCompact } from '../../src/history/log.js';
 
 const T0 = Date.parse('2026-09-02T01:33:00.000Z');
 const event = (over: Partial<WorldEvent> = {}): WorldEvent => ({
@@ -91,5 +91,54 @@ describe('compact', () => {
 
   it('drops a read marker that never had an event', () => {
     expect([...compact(foldLog(lines({ read: 'ghost', at: T0 })), T0).read]).toEqual([]);
+  });
+});
+
+describe('fitToBudget', () => {
+  const series = (n: number) => Array.from({ length: n }, (_, i) => event({ id: `e${i}` }));
+  const state = (n: number, read: string[] = []) => ({ events: series(n), read: new Set(read) });
+
+  it('keeps everything when everything fits', () => {
+    const kept = fitToBudget(state(3, ['e1']), 10);
+    expect(kept.events.map((e) => e.id)).toEqual(['e0', 'e1', 'e2']);
+    expect([...kept.read]).toEqual(['e1']);
+  });
+
+  it('keeps the newest events and drops the oldest', () => {
+    expect(fitToBudget(state(5), 2).events.map((e) => e.id)).toEqual(['e3', 'e4']);
+  });
+
+  // The property the destructive version got wrong. A read event costs its own line plus its
+  // marker's, and it is charged for that only when the event itself is kept: a marker can never
+  // be reserved up front, and so can never evict an event it has nothing to do with.
+  it('charges a read event two lines and an unread one, one', () => {
+    const kept = fitToBudget(state(4, ['e0', 'e1', 'e2', 'e3']), 4);
+    expect(kept.events.map((e) => e.id)).toEqual(['e2', 'e3']);
+    expect([...kept.read].sort()).toEqual(['e2', 'e3']);
+  });
+
+  // Stopping, not squeezing: an event whose marker does not fit is left out whole rather than
+  // kept while its marker is dropped, which would silently turn a read event back into an unread
+  // one on the next load.
+  it('stops before an event whose marker would not fit, rather than dropping the marker', () => {
+    const kept = fitToBudget(state(3, ['e0', 'e1', 'e2']), 3);
+    expect(kept.events.map((e) => e.id)).toEqual(['e2']);
+    expect([...kept.read]).toEqual(['e2']);
+  });
+
+  it('drops markers for the events it dropped', () => {
+    expect([...fitToBudget(state(3, ['e0']), 2).read]).toEqual([]);
+  });
+
+  it('keeps nothing at a budget of zero, and does not throw', () => {
+    expect(fitToBudget(state(3), 0)).toEqual({ events: [], read: new Set() });
+  });
+
+  // The two marks are what stop a rewrite landing on its own trigger, so the low one has to be
+  // strictly below the high one. This has been got wrong twice.
+  it('defaults to a target strictly below the compaction threshold', () => {
+    expect(LOG_TARGET_LINES).toBeLessThan(LOG_MAX_LINES);
+    expect(fitToBudget(state(LOG_MAX_LINES)).events).toHaveLength(LOG_TARGET_LINES);
+    expect(shouldCompact(LOG_TARGET_LINES)).toBe(false);
   });
 });

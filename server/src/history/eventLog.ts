@@ -1,7 +1,8 @@
-import { appendFile, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { appendFile, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import type { WorldEvent } from '@agent-world/shared';
-import { LOG_MAX_LINES, compact, foldLog, shouldCompact, type LogState } from './log.js';
+import { LOG_TARGET_LINES, compact, fitToBudget, foldLog, shouldCompact, type LogState } from './log.js';
 
 /**
  * The event stream and what has been seen of it, kept on disk so both outlive the process.
@@ -18,6 +19,9 @@ export class EventLog {
   private state: LogState = { events: [], read: new Set() };
   private lines = 0;
   private warned = false;
+  // The tail of the write queue. Every touch of the file goes through serialise() below, so no two
+  // of them can ever be in flight at once. See that method for what happened without it.
+  private tail: Promise<unknown> = Promise.resolve();
   private readonly now: () => number;
   private readonly warn: (line: string) => void;
 
@@ -64,7 +68,10 @@ export class EventLog {
     // shutdown left the file without a trailing newline.
     if (text.length > 0 && !text.endsWith('\n')) {
       try {
-        await this.writeLines(this.state.events, this.state.read);
+        // Through the queue like every other write, even though nothing else can be queued this
+        // early: one door to the file is what makes "no two writes overlap" a property of the
+        // class rather than of the order its callers happen to run in.
+        await this.serialise(() => this.writeLines(this.state.events, this.state.read));
       } catch (e) {
         // Best effort, same as every other write here: the in-memory state folded above is
         // already correct regardless, so a failed repair costs a future crash the same
@@ -89,49 +96,72 @@ export class EventLog {
     await this.write({ read: id, at: this.now() });
   }
 
+  /**
+   * Runs `job` after every write already queued, and before every write queued after it.
+   *
+   * Nothing here is atomic on its own: write() awaits mkdir before it appends, and a rewrite awaits
+   * a whole file write before it renames, so two writes issued in the same tick used to interleave
+   * freely. Both of the log's callers issue exactly that: ws.ts's deliver() fires a `void`ed
+   * append() for every event, and the event:read handler fires a `void`ed markRead() beside it.
+   * Measured before this queue existed: three appends in one tick on a full log had all three
+   * rewrite, all three write the same temporary file, and the second and third rename fail with
+   * ENOENT because the first had already renamed it away. Worse than losing those writes, the
+   * failure ran write()'s catch and burned the warn-once flag, so every genuinely unwritable-log
+   * failure for the rest of the run was swallowed and the user was told the log was memory only
+   * when it was not.
+   *
+   * The queue's own tail never rejects (jobs are chained onto it with their outcome flattened), so
+   * one failed write cannot stop the ones behind it; the caller still sees its own rejection.
+   */
+  private serialise<T>(job: () => Promise<T>): Promise<T> {
+    const run = this.tail.then(job, job);
+    this.tail = run.then(() => undefined, () => undefined);
+    return run;
+  }
+
   private async write(line: unknown): Promise<void> {
-    try {
-      await mkdir(dirname(this.path), { recursive: true });
-      await appendFile(this.path, `${JSON.stringify(line)}\n`, 'utf8');
-      this.lines++;
-      if (shouldCompact(this.lines)) await this.rewrite();
-    } catch (e) {
-      // Warned once per run: an unwritable data directory is a permanent condition for that run, so
-      // one line about it is information while one line per event is noise. Same posture the macOS
-      // notification sink already takes.
-      if (this.warned) return;
-      this.warned = true;
-      this.warn(`agent-world: the event log is memory only for this run: ${e instanceof Error ? e.message : String(e)}`);
-    }
+    return this.serialise(async () => {
+      try {
+        await mkdir(dirname(this.path), { recursive: true });
+        await appendFile(this.path, `${JSON.stringify(line)}\n`, 'utf8');
+        this.lines++;
+        if (shouldCompact(this.lines)) await this.rewrite();
+      } catch (e) {
+        // Warned once per run: an unwritable data directory is a permanent condition for that run,
+        // so one line about it is information while one line per event is noise. Same posture the
+        // macOS notification sink already takes. This flag is only worth anything because the
+        // queue above removed the spurious rename failures that used to consume it.
+        if (this.warned) return;
+        this.warned = true;
+        this.warn(`agent-world: the event log is memory only for this run: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    });
   }
 
   /**
-   * Rewrites the file from the compacted state, atomically. The in-memory events are deliberately
-   * NOT trimmed to match: the process has them, and dropping what a running client may still be
-   * showing to make a file smaller would be the wrong trade. The file catches up on the next start.
+   * Rewrites the file from the compacted state, atomically, in three steps and in this order.
+   *
+   * 1. Drop events past the retention window. That is compact()'s whole job.
+   * 2. ASSIGN THE PRUNED STATE BACK to this.state. The previous version built a pruned read set
+   *    into a local and threw it away, so the in-memory read set grew forever while the file's
+   *    event budget was computed by subtracting that set's size: history was destroyed in
+   *    proportion to how much of it had been read (5,101 events all marked read recovered 1,006
+   *    across a restart), and once the set passed the budget the file was written out empty. The
+   *    events are assigned back too, so that pruning the read set to "the ids of surviving events"
+   *    can never quietly un-read an event this process is still holding.
+   * 3. Fit what remains into LOG_TARGET_LINES, newest first, each event charged for itself and for
+   *    its own read marker. Nothing is reserved in advance and no marker evicts an event that is
+   *    not its own.
+   *
+   * The budget trims the FILE only, never memory: the process has its events and dropping what a
+   * running client may still be showing, to make a file smaller, would be the wrong trade. The
+   * file catches up on the next start. The age based step above is different, and does apply to
+   * memory: a thirty day old event is past anything a client replays or displays.
    */
   private async rewrite(): Promise<void> {
-    const compacted = compact(this.state, this.now());
-    // compact() only ages events out, and a burst of activity that all lands inside the retention
-    // window (the common case for this test's fixed clock, and for any quiet period without a
-    // thirty day gap) leaves it untouched. The file still has to stop growing, so once age based
-    // compaction is done, cap what remains to the most recent events.
-    //
-    // The cap has to leave room for the read markers that ride along on top, or the body written
-    // below is LOG_MAX_LINES events PLUS however many markers survived, which is over the line
-    // count threshold again the instant this rewrite finishes. shouldCompact only looks at the
-    // line count, so it would come back true immediately and every single append after this one
-    // would pay for another full file rewrite, for the rest of the run, instead of the plain one
-    // line append this is supposed to make cheap again. Reserving read.size worth of room up front
-    // is what keeps the body (events + markers) at or under LOG_MAX_LINES, same as the cap alone
-    // used to when nothing was ever marked read.
-    const cap = Math.max(0, LOG_MAX_LINES - compacted.read.size);
-    const events = compacted.events.length > cap
-      ? compacted.events.slice(compacted.events.length - cap)
-      : compacted.events;
-    const alive = new Set(events.map((e) => e.id));
-    const read = new Set([...compacted.read].filter((id) => alive.has(id)));
-    await this.writeLines(events, read);
+    this.state = compact(this.state, this.now());
+    const kept = fitToBudget(this.state, LOG_TARGET_LINES);
+    await this.writeLines(kept.events, kept.read);
   }
 
   /** Writes events and read markers as the file's whole new content, atomically (temp sibling
@@ -143,9 +173,21 @@ export class EventLog {
       ...events.map((e) => JSON.stringify(e)),
       ...[...read].map((id) => JSON.stringify({ read: id, at: this.now() })),
     ];
-    const tmp = `${this.path}.tmp`;
-    await writeFile(tmp, body.length ? `${body.join('\n')}\n` : '', 'utf8');
-    await rename(tmp, this.path);
+    // Uniquely named, and a sibling of the target so the rename stays a same-filesystem atomic
+    // swap. A single fixed `${path}.tmp` is not enough even with the write queue above: a second
+    // server process pointed at the same DATA_DIR would write and rename the same path from under
+    // this one. The name is the only thing that varies; the swap is unchanged.
+    const tmp = `${this.path}.${randomUUID()}.tmp`;
+    try {
+      await writeFile(tmp, body.length ? `${body.join('\n')}\n` : '', 'utf8');
+      await rename(tmp, this.path);
+    } catch (e) {
+      // Unique names mean a failed rewrite leaves litter behind rather than overwriting its own
+      // leftovers next time, so clean up after ourselves. Best effort: the file may never have
+      // been created, and the original failure is the one worth reporting.
+      await unlink(tmp).catch(() => {});
+      throw e;
+    }
     this.lines = body.length;
   }
 }

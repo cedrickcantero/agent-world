@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { WorldEvent } from '@agent-world/shared';
-import { LOG_MAX_LINES } from '../../src/history/log.js';
+import { LOG_MAX_AGE_MS, LOG_MAX_LINES, LOG_TARGET_LINES } from '../../src/history/log.js';
 import { EventLog } from '../../src/history/eventLog.js';
 
 const T0 = Date.parse('2026-09-02T01:33:00.000Z');
@@ -17,6 +17,36 @@ async function logIn(name = 'events.jsonl') {
   const path = join(dir, name);
   return { path, log: new EventLog(path, { now: () => T0 }) };
 }
+
+/**
+ * A loaded log whose file already holds `events` and a read marker for each id in `read`.
+ *
+ * Written in one go rather than appended a line at a time because every test below that is about
+ * compaction needs a file of ten thousand lines to start from, and ten thousand real appends per
+ * test is seconds of nothing. What load() folds from this file is byte for byte what it would have
+ * folded from the same lines appended one by one.
+ */
+async function seeded(events: WorldEvent[], read: string[] = [], opts: { warn?: (l: string) => void } = {}) {
+  const dir = await mkdtemp(join(tmpdir(), 'aw-log-'));
+  const path = join(dir, 'events.jsonl');
+  const body = [
+    ...events.map((e) => JSON.stringify(e)),
+    ...read.map((id) => JSON.stringify({ read: id, at: T0 })),
+  ];
+  await writeFile(path, `${body.join('\n')}\n`);
+  const log = new EventLog(path, { now: () => T0, ...opts });
+  await log.load();
+  return { path, log };
+}
+
+/** `n` events named e0..e(n-1), oldest first. */
+const series = (n: number, over: Partial<WorldEvent> = {}) =>
+  Array.from({ length: n }, (_, i) => event({ id: `e${i}`, ...over }));
+
+const linesOf = async (path: string) => {
+  const text = await readFile(path, 'utf8');
+  return text.trim() ? text.trim().split('\n') : [];
+};
 
 describe('EventLog', () => {
   it('starts empty when there is no file', async () => {
@@ -92,48 +122,100 @@ describe('EventLog', () => {
   });
 
   // Compaction is what stops an append only file growing without bound.
-  it('rewrites the file once it grows past the threshold', async () => {
-    const { path, log } = await logIn();
-    await log.load();
-    for (let i = 0; i <= LOG_MAX_LINES; i++) await log.append(event({ id: `e${i}` }));
-    const written = (await readFile(path, 'utf8')).trim().split('\n');
-    expect(written.length).toBeLessThanOrEqual(LOG_MAX_LINES);
+  it('rewrites the file down to the low water mark once it passes the high one', async () => {
+    const { path, log } = await seeded(series(LOG_MAX_LINES));
+    expect(await linesOf(path)).toHaveLength(LOG_MAX_LINES);
+
+    await log.append(event({ id: 'trigger' }));
+    const written = await linesOf(path);
+    expect(written.length).toBeGreaterThan(0);
+    expect(written.length).toBeLessThanOrEqual(LOG_TARGET_LINES);
+    // The file shrank; the process did not forget anything it was already holding.
     expect(log.events()).toHaveLength(LOG_MAX_LINES + 1);
   });
 
-  // rewrite() caps events at LOG_MAX_LINES but then adds the surviving read markers on top of
-  // that, so with R markers still alive the written body is LOG_MAX_LINES + R lines: still over
-  // the threshold right after the very rewrite that was meant to fix that, so shouldCompact comes
-  // back true immediately and every following append pays for a full file rewrite instead of a
-  // plain one line append. Reproduced with read markers on events old enough to be trimmed away
-  // by that same rewrite, the ordinary shape of a full log: something gets read, and later ages
-  // out of the retained window while the marker is still sitting there.
-  it('leaves the log in a state where the next append does not trigger another rewrite', async () => {
-    const { path, log } = await logIn();
-    await log.load();
-    // LOG_MAX_LINES - 3 events plus 3 read markers on the oldest of them lands at exactly
-    // LOG_MAX_LINES lines, one append short of the threshold.
-    const n = LOG_MAX_LINES - 3;
-    for (let i = 0; i < n; i++) await log.append(event({ id: `e${i}` }));
-    await log.markRead('e0');
-    await log.markRead('e1');
-    await log.markRead('e2');
-
-    // Tips the log over the threshold and triggers the one rewrite this whole flow needs.
+  // THE WORST BUG THIS FILE HAS HAD. The rewrite used to reserve room for the whole read set up
+  // front (cap = LOG_MAX_LINES - read.size) while never assigning its pruned read set back to the
+  // in-memory state, so the set grew forever and ate the event budget as it went: measured at
+  // 5,101 events every one of them read, the file kept 2,012 lines and a restart recovered 1,006
+  // of the 5,101, and once the read set passed the cap the whole log was written out as an empty
+  // string with no warning. Reading your history must never be what deletes it.
+  it('keeps a fully read log across a restart, however much of it has been read', async () => {
+    const n = 5101;
+    const { path, log } = await seeded(series(n), series(n).map((e) => e.id));
     await log.append(event({ id: 'trigger' }));
-    const afterRewrite = (await readFile(path, 'utf8')).trim().split('\n');
-    expect(afterRewrite.length).toBeLessThanOrEqual(LOG_MAX_LINES);
 
-    // A single further append has to be an ordinary one line append, not another full rewrite:
-    // a rewrite regenerates the whole body from scratch (events, then markers) and so would
-    // reorder or drop earlier lines, while a plain append can only ever add one line at the very
-    // end. Checking the prefix is unchanged is a direct, black box way to tell the two apart.
-    await log.append(event({ id: 'after' }));
-    const afterNextAppend = (await readFile(path, 'utf8')).trim().split('\n');
-    expect(afterNextAppend.length).toBeLessThanOrEqual(LOG_MAX_LINES);
-    expect(afterNextAppend.length).toBe(afterRewrite.length + 1);
-    expect(afterNextAppend.slice(0, afterRewrite.length)).toEqual(afterRewrite);
-    expect(JSON.parse(afterNextAppend[afterNextAppend.length - 1]).id).toBe('after');
+    const second = new EventLog(path, { now: () => T0 });
+    await second.load();
+    // Every kept event costs two lines, its own and its marker's, except the unread trigger at the
+    // very end which costs one: 1 + 2 * 2499 = 4999 lines, one short of the budget.
+    expect(second.events()).toHaveLength(LOG_TARGET_LINES / 2);
+    expect(second.events().at(-1)!.id).toBe('trigger');
+    expect(second.readIds()).toHaveLength(LOG_TARGET_LINES / 2 - 1);
+    // A marker never outlives, and is never separated from, the event it belongs to.
+    for (const e of second.events()) {
+      expect(second.isRead(e.id)).toBe(e.id !== 'trigger');
+    }
+  });
+
+  // The other half of the same bug: the pruned read set has to be assigned BACK. Without that the
+  // in-memory set keeps a marker for every event that has ever been read, including ones aged out
+  // of the log entirely, and grows for as long as the process runs.
+  it('prunes the in-memory read set when a rewrite ages events out', async () => {
+    const old = event({ id: 'old', at: T0 - LOG_MAX_AGE_MS - 1 });
+    const { log } = await seeded([old, ...series(LOG_MAX_LINES - 2)], ['old']);
+    await log.append(event({ id: 'trigger' }));
+
+    expect(log.readIds()).toEqual([]);
+    expect(log.isRead('old')).toBe(false);
+    expect(log.events().some((e) => e.id === 'old')).toBe(false);
+  });
+
+  // The anti-thrash property, and the reason there are two water marks rather than one. The test
+  // this replaces left exactly one append of margin and asserted only that the NEXT append was not
+  // another rewrite, which the thrashing implementation passed: it rewrote to exactly its own
+  // trigger and re-triggered one append later, measured at 20 rewrites over 20 appends. What the
+  // low water mark actually buys is thousands of ordinary appends between rewrites, so that is
+  // what is asserted. A rewrite regenerates the whole body from scratch, so an unchanged prefix
+  // plus one new line per append is a black box way to tell "appended" from "rewritten".
+  it('does not rewrite again for thousands of appends after one', async () => {
+    const { path, log } = await seeded(series(LOG_MAX_LINES));
+    await log.append(event({ id: 'trigger' }));
+    const afterRewrite = await linesOf(path);
+    expect(afterRewrite.length).toBeLessThanOrEqual(LOG_TARGET_LINES);
+
+    const more = LOG_TARGET_LINES / 2;
+    for (let i = 0; i < more; i++) await log.append(event({ id: `after${i}` }));
+
+    const afterAppends = await linesOf(path);
+    expect(afterAppends).toHaveLength(afterRewrite.length + more);
+    expect(afterAppends.slice(0, afterRewrite.length)).toEqual(afterRewrite);
+    expect(JSON.parse(afterAppends[afterAppends.length - 1]).id).toBe(`after${more - 1}`);
+  });
+
+  // Both of the log's callers fire writes without awaiting them: ws.ts's deliver() voids an
+  // append() for every event and the event:read handler voids a markRead() beside it, so two
+  // writes in one tick are routine rather than exotic. Before the write queue they interleaved,
+  // and on a full log all of them rewrote, wrote the same ${path}.tmp and raced to rename it:
+  // measured as ENOENT on the second and third rename, three events lost from the file, and, worst
+  // of all, the warn-once flag burned by a failure that was the log's own fault, so every genuine
+  // unwritable-log failure for the rest of the run was silent.
+  it('does not corrupt the log, or burn the warning, when writes are issued in the same tick', async () => {
+    const warnings: string[] = [];
+    const { path, log } = await seeded(series(LOG_MAX_LINES), [], { warn: (l) => warnings.push(l) });
+
+    await Promise.all([
+      log.append(event({ id: 'x1' })),
+      log.append(event({ id: 'x2' })),
+      log.append(event({ id: 'x3' })),
+    ]);
+
+    expect(warnings).toEqual([]);
+    for (const line of await linesOf(path)) expect(() => JSON.parse(line)).not.toThrow();
+    const second = new EventLog(path, { now: () => T0 });
+    await second.load();
+    const ids = second.events().map((e) => e.id);
+    expect(ids.slice(-3)).toEqual(['x1', 'x2', 'x3']);
   });
 
   // History is a convenience, never a precondition. An unwritable log costs persistence, not the
