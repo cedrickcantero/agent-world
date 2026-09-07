@@ -6,6 +6,7 @@ import { VaultTracker } from './vault/vaultTracker.js';
 import { WorldStore } from './world.js';
 import { startServer } from './ws.js';
 import { SessionIndex } from './history/indexer.js';
+import { EventLog } from './history/eventLog.js';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { query } from '@anthropic-ai/claude-agent-sdk';
@@ -126,7 +127,13 @@ async function main() {
   // desk only after the server restarts.
   const projects = await discoverProjects(cfg.projectDirs);
   const store = new WorldStore(agents, vault, projects);
-  const server = await startServer(cfg, store, vault, controller, sessionIndex);
+
+  // Loaded before startServer, not alongside it: a client can connect the instant the server
+  // starts listening, and an unloaded log would tell that first connection its backlog is empty,
+  // which is indistinguishable from an actually empty history.
+  const eventLog = new EventLog(join(cfg.dataDir, 'events.jsonl'));
+  await eventLog.load();
+  const server = await startServer(cfg, store, vault, controller, sessionIndex, eventLog);
   broadcast = server.broadcast;
 
   const policy = new InterruptPolicy({ osascript: cfg.notify });

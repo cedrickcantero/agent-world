@@ -5,12 +5,13 @@ import { mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import WebSocket from 'ws';
-import type { Agent, Note, Vault } from '@agent-world/shared';
+import type { Agent, Note, Vault, WorldEvent } from '@agent-world/shared';
 import type { Config } from '../src/config.js';
 import type { AgentController } from '../src/control/types.js';
 import { WorldStore } from '../src/world.js';
 import { startServer, shQuote } from '../src/ws.js';
 import { SessionIndex } from '../src/history/indexer.js';
+import { EventLog } from '../src/history/eventLog.js';
 import { makeClaudeHome, writeSession } from './fixtures/claudeHome.js';
 import * as L from './fixtures/lines.js';
 
@@ -37,6 +38,16 @@ const stubController = (): AgentController => ({
 // instance that always reports zero sessions is enough to satisfy startServer's signature.
 const stubSessionIndex = () => new SessionIndex({ claudeHome: '/dev/null', cachePath: '/dev/null/index.json' });
 
+// A freshly loaded, empty EventLog in its own temp directory. Every startServer call site in this
+// file needs one now that the log is the server's event memory; the suites that are not testing
+// the log itself just need it loaded and out of the way.
+async function freshEventLog(): Promise<EventLog> {
+  const dir = await mkdtemp(join(tmpdir(), 'aw-wslog-'));
+  const log = new EventLog(join(dir, 'events.jsonl'));
+  await log.load();
+  return log;
+}
+
 let server: { close(): Promise<void>; port: number; controlToken: string } | null = null;
 afterEach(async () => { await server?.close(); server = null; });
 
@@ -58,7 +69,7 @@ describe('startServer /ws', () => {
     const a = new FakeAgents();
     const v = new FakeVault();
     const store = new WorldStore(a as any, v as any);
-    server = await startServer({ port: 0 } as Config, store, v as any, stubController(), stubSessionIndex());
+    server = await startServer({ port: 0 } as Config, store, v as any, stubController(), stubSessionIndex(), await freshEventLog());
 
     const ws = new WebSocket(`ws://127.0.0.1:${server.port}/ws`);
     const nextMessage = messageQueue(ws);
@@ -66,6 +77,8 @@ describe('startServer /ws', () => {
 
     const snapshot = await nextMessage();
     expect(snapshot.type).toBe('snapshot');
+    // The empty log's event:read, sent right after the (empty) replay on every connection.
+    expect((await nextMessage()).type).toBe('event:read');
 
     ws.send('null');
     const r1 = await nextMessage();
@@ -100,7 +113,7 @@ describe('startServer /ws origin and host checks', () => {
     const a = new FakeAgents();
     const v = new FakeVault();
     const store = new WorldStore(a as any, v as any);
-    server = await startServer({ port: 0 } as Config, store, v as any, stubController(), stubSessionIndex());
+    server = await startServer({ port: 0 } as Config, store, v as any, stubController(), stubSessionIndex(), await freshEventLog());
     return server.port;
   }
 
@@ -193,7 +206,7 @@ describe('startServer control-message secret', () => {
     const v = new FakeVault();
     const store = new WorldStore(a as any, v as any);
     const controller = stubController();
-    server = await startServer({ port: 0, ...over } as Config, store, v as any, controller, stubSessionIndex());
+    server = await startServer({ port: 0, ...over } as Config, store, v as any, controller, stubSessionIndex(), await freshEventLog());
     return { port: server.port, token: (server as any).controlToken as string, controller };
   }
 
@@ -204,6 +217,8 @@ describe('startServer control-message secret', () => {
     const nextMessage = messageQueue(ws);
     await new Promise<void>((resolve, reject) => { ws.once('open', () => resolve()); ws.once('error', reject); });
     expect((await nextMessage()).type).toBe('snapshot');
+    // The empty log's event:read, sent right after the (empty) replay on every connection.
+    expect((await nextMessage()).type).toBe('event:read');
     return { ws, nextMessage };
   }
 
@@ -281,7 +296,7 @@ describe('startServer dev origin trust', () => {
     const a = new FakeAgents();
     const v = new FakeVault();
     const store = new WorldStore(a as any, v as any);
-    server = await startServer({ port: 0, mode: 'development', ...over } as Config, store, v as any, stubController(), stubSessionIndex());
+    server = await startServer({ port: 0, mode: 'development', ...over } as Config, store, v as any, stubController(), stubSessionIndex(), await freshEventLog());
     return server.port;
   }
 
@@ -362,7 +377,7 @@ describe('startServer history:sessions', () => {
     const a = new FakeAgents();
     const v = new FakeVault();
     const store = new WorldStore(a as any, v as any);
-    server = await startServer({ port: 0 } as Config, store, v as any, stubController(), index);
+    server = await startServer({ port: 0 } as Config, store, v as any, stubController(), index, await freshEventLog());
     return server.port;
   }
 
@@ -371,6 +386,8 @@ describe('startServer history:sessions', () => {
     const nextMessage = messageQueue(ws);
     await new Promise<void>((resolve, reject) => { ws.once('open', () => resolve()); ws.once('error', reject); });
     expect((await nextMessage()).type).toBe('snapshot');
+    // The empty log's event:read, sent right after the (empty) replay on every connection.
+    expect((await nextMessage()).type).toBe('event:read');
     return { ws, nextMessage };
   }
 
@@ -404,5 +421,76 @@ describe('startServer history:sessions', () => {
 
     asking.ws.close();
     other.ws.close();
+  });
+});
+
+describe('startServer event log', () => {
+  const worldEvent = (over: Partial<WorldEvent> = {}): WorldEvent => ({
+    id: 'e1', kind: 'turn:ended', agentId: 'a1', agentName: 'demo-ab12',
+    project: 'demo', owned: true, at: 0, ...over,
+  });
+
+  async function bootWithLog() {
+    const dir = await mkdtemp(join(tmpdir(), 'aw-wslog-'));
+    const path = join(dir, 'events.jsonl');
+    const log = new EventLog(path);
+    await log.load();
+    const a = new FakeAgents();
+    const v = new FakeVault();
+    const store = new WorldStore(a as any, v as any);
+    server = await startServer({ port: 0 } as Config, store, v as any, stubController(), stubSessionIndex(), log);
+    return { port: server.port, token: (server as any).controlToken as string, log, path };
+  }
+
+  async function open(port: number) {
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
+    const nextMessage = messageQueue(ws);
+    await new Promise<void>((resolve, reject) => { ws.once('open', () => resolve()); ws.once('error', reject); });
+    expect((await nextMessage()).type).toBe('snapshot');
+    return { ws, nextMessage };
+  }
+
+  it('replays the persisted events and says which were already read', async () => {
+    const { port, log } = await bootWithLog();
+    await log.append(worldEvent({ id: 'seen' }));
+    await log.append(worldEvent({ id: 'fresh' }));
+    await log.markRead('seen');
+
+    const { ws, nextMessage } = await open(port);
+    expect((await nextMessage())).toMatchObject({ type: 'event', event: { id: 'seen' } });
+    expect((await nextMessage())).toMatchObject({ type: 'event', event: { id: 'fresh' } });
+    const read = await nextMessage();
+    expect(read).toEqual({ type: 'event:read', ids: ['seen'] });
+    ws.close();
+  });
+
+  // The defect this plan closes: read state used to live only in the page, so a refresh showed a
+  // backlog you had already cleared as unread again.
+  it('records a read over the socket so the next connection sees it', async () => {
+    const { port, token, log } = await bootWithLog();
+    await log.append(worldEvent({ id: 'a' }));
+
+    const first = await open(port);
+    await first.nextMessage(); // the replayed event
+    await first.nextMessage(); // the empty event:read
+    first.ws.send(JSON.stringify({ type: 'event:read', id: 'a', token }));
+    await new Promise((r) => setTimeout(r, 50));
+    first.ws.close();
+
+    const second = await open(port);
+    await second.nextMessage(); // the replayed event
+    expect(await second.nextMessage()).toEqual({ type: 'event:read', ids: ['a'] });
+    second.ws.close();
+  });
+
+  it('refuses event:read without the control token', async () => {
+    const { port } = await bootWithLog();
+    const { ws, nextMessage } = await open(port);
+    await nextMessage(); // the empty event:read for an empty log
+    ws.send(JSON.stringify({ type: 'event:read', id: 'a' }));
+    const reply = await nextMessage();
+    expect(reply.type).toBe('error');
+    expect(reply.message).toMatch(/event:read/);
+    ws.close();
   });
 });

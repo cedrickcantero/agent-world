@@ -9,6 +9,7 @@ import { VaultTracker } from '../src/vault/vaultTracker.js';
 import { WorldStore } from '../src/world.js';
 import { startServer } from '../src/ws.js';
 import { SessionIndex } from '../src/history/indexer.js';
+import { EventLog } from '../src/history/eventLog.js';
 import type { Config } from '../src/config.js';
 import type { AgentController } from '../src/control/types.js';
 import * as L from './fixtures/lines.js';
@@ -61,7 +62,11 @@ describe('server integration', () => {
     // Never refreshed: this suite exercises snapshot/delta/note:get, not the history index, so an
     // instance that always reports zero sessions is enough to satisfy startServer's signature.
     const sessionIndex = new SessionIndex({ claudeHome: home, cachePath: join(home, 'index.json') });
-    const server = await startServer(cfg, store, vault, stubController(), sessionIndex); cleanup.push(() => server.close());
+    // A freshly loaded, empty EventLog: this suite exercises snapshot/delta/note:get, not the
+    // event log itself.
+    const eventLog = new EventLog(join(home, 'events.jsonl'));
+    await eventLog.load();
+    const server = await startServer(cfg, store, vault, stubController(), sessionIndex, eventLog); cleanup.push(() => server.close());
 
     const ws = new WebSocket(`ws://127.0.0.1:${server.port}/ws`);
     cleanup.push(async () => { ws.close(); });
@@ -72,12 +77,15 @@ describe('server integration', () => {
     expect(msgs[0].state.agents[0]).toMatchObject({ id: 'sess1', status: 'working', currentTool: 'Bash' });
     expect(msgs[0].state.notes[0].id).toBe('Notes/overview');
     expect(msgs[0].state.map.width).toBe(51);
+    // The empty log's event:read, sent right after the (empty) replay on every connection.
+    await waitFor(() => msgs.length >= 2);
+    expect(msgs[1].type).toBe('event:read');
 
     await appendSession(path, [L.userToolResult, L.assistantText], T0 + 500);
     await agents.poll();
-    await waitFor(() => msgs.length >= 3);
-    expect(msgs.map((m) => m.type)).toEqual(['snapshot', 'agent:tail', 'agent:upsert']);
-    expect(msgs[2].agent.status).toBe('waiting');
+    await waitFor(() => msgs.length >= 4);
+    expect(msgs.map((m) => m.type)).toEqual(['snapshot', 'event:read', 'agent:tail', 'agent:upsert']);
+    expect(msgs[3].agent.status).toBe('waiting');
 
     ws.send(JSON.stringify({ type: 'note:get', id: 'Notes/overview' }));
     await waitFor(() => msgs.some((m) => m.type === 'note:body'));

@@ -17,6 +17,7 @@ import { allowedOrigins, isLoopbackHost, type Config } from './config.js';
 import type { WorldStore } from './world.js';
 import type { VaultTracker } from './vault/vaultTracker.js';
 import type { SessionIndex } from './history/indexer.js';
+import type { EventLog } from './history/eventLog.js';
 import { SendFailure, type AgentController } from './control/types.js';
 import { writeOwned, readOwned } from './control/owned.js';
 
@@ -93,7 +94,7 @@ async function openTerminalFor(cwd: string, sessionId: string): Promise<void> {
   setTimeout(() => { unlink(scriptPath).catch(() => {}); }, SCRIPT_CLEANUP_DELAY_MS).unref();
 }
 
-export async function startServer(cfg: Config, store: WorldStore, vault: VaultTracker, controller: AgentController, sessionIndex: SessionIndex) {
+export async function startServer(cfg: Config, store: WorldStore, vault: VaultTracker, controller: AgentController, sessionIndex: SessionIndex, eventLog: EventLog) {
   const app = Fastify({ logger: false });
   await app.register(websocket);
 
@@ -143,13 +144,9 @@ export async function startServer(cfg: Config, store: WorldStore, vault: VaultTr
   /** Whether any still-connected client has asked to be interrupted about this agent. */
   const isWatched = (agentId: string) => [...watchedByClient.values()].some((s) => s.has(agentId));
 
-  // The events delivered since this server started, newest last, capped. It exists so a page that
-  // refreshes or reconnects does not silently lose its whole attention queue: the queue lives only
-  // in the page, nothing persists it, and the policy's `seen` set means re-deriving the same events
-  // would be suppressed as duplicates rather than replayed. Matches the client's own EVENT_MAX, so
-  // a replay can never be longer than the list it is refilling.
-  const RECENT_EVENT_MAX = 50;
-  const recentEvents: WorldEvent[] = [];
+  // How many of the log's most recent events are replayed to a freshly connected client. Matches
+  // the client's own EVENT_MAX, so a replay can never be longer than the list it is refilling.
+  const REPLAY_MAX = 50;
 
   /**
    * Sends one event to every client, giving the interrupt line to at most one of them. Two open
@@ -166,10 +163,10 @@ export async function startServer(cfg: Config, store: WorldStore, vault: VaultTr
     for (const c of clients) {
       send(c, { type: 'event', event: c === target ? { ...base, interrupt: opts.interrupt } : base });
     }
-    // Stored WITHOUT interrupt or sound: a replay must never re-notify or re-chime for something
-    // that already happened, and those two flags are the only thing that would make it.
-    recentEvents.push(event);
-    if (recentEvents.length > RECENT_EVENT_MAX) recentEvents.splice(0, recentEvents.length - RECENT_EVENT_MAX);
+    // Persisted WITHOUT interrupt or sound: a replay must never re-notify or re-chime for something
+    // that already happened, and those two flags are the only thing that would make it. Best
+    // effort and fire and forget: append() never throws, and deliver() itself is not async.
+    void eventLog.append(event);
   };
 
   // How the page the server serves, and the Vite dev client through its proxy, learn the secret.
@@ -192,10 +189,13 @@ export async function startServer(cfg: Config, store: WorldStore, vault: VaultTr
     // Rebuild this page's attention queue after a refresh or a reconnect. Oldest first, because
     // the client's EventStore unshifts, so replaying in order leaves it newest-first as usual.
     //
-    // Bounded and deliberately dumb. Read state is not restored (it never left the page), so an
-    // event you had already dealt with comes back unread; that is the accepted cost. Losing the
-    // event altogether, which is what happened before, is not.
+    // Bounded, and backed by the log rather than an in-process array, so the backlog survives a
+    // server restart too. Followed by one event:read carrying every id the log has ever seen
+    // marked read, so a reconnecting page knows which of the events it just received it has
+    // already dealt with, instead of showing a cleared backlog as unread again.
+    const recentEvents = eventLog.events().slice(-REPLAY_MAX);
     for (const event of recentEvents) send(socket, { type: 'event', event });
+    send(socket, { type: 'event:read', ids: eventLog.readIds() });
     socket.on('message', async (data) => {
       try {
         let parsed: unknown;
@@ -221,6 +221,11 @@ export async function startServer(cfg: Config, store: WorldStore, vault: VaultTr
           const mine = watchedByClient.get(socket) ?? new Set<string>();
           if (msg.watch) mine.add(msg.agentId); else mine.delete(msg.agentId);
           watchedByClient.set(socket, mine);
+          return;
+        }
+        if (msg.type === 'event:read') {
+          if (typeof msg.id !== 'string') return send(socket, { type: 'error', message: 'id must be a string' });
+          void eventLog.markRead(msg.id);
           return;
         }
         if (msg.type === 'note:get') {

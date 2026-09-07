@@ -32,7 +32,10 @@ export type ServerMessage =
   // `unreadable` counts transcripts the scan could not stat or read at all. It is deliberately not
   // called parseFailures like the world snapshot's field: per-line parse failures are skipped by
   // design in a transcript's head and tail, since a byte-sliced chunk always ends mid line.
-  | { type: 'history:sessions'; sessions: SessionSummary[]; unreadable: number };
+  | { type: 'history:sessions'; sessions: SessionSummary[]; unreadable: number }
+  // Sent once after the replay, so a reconnecting page knows which of the events it just received
+  // it has already dealt with. Without this a refresh shows a cleared backlog as unread again.
+  | { type: 'event:read'; ids: string[] };
 
 // The control messages carry the server run's control token; the read-only ones do not. Optional
 // in the type because the sender fills it in centrally (client/src/net/wsClient.ts) rather than at
@@ -57,6 +60,7 @@ export const CONTROL_MESSAGE_TYPES: ReadonlySet<string> = new Set([
   'agent:permission',
   'agent:openTerminal',
   'agent:watch',
+  'event:read',
 ]);
 
 export type ClientMessage =
@@ -73,4 +77,7 @@ export type ClientMessage =
   | ({ type: 'agent:watch'; agentId: string; watch: boolean } & ControlToken)
   // Not token gated: reading the list of sessions already on disk is a read, and the read-only half
   // of this socket has never required the token.
-  | { type: 'history:sessions' };
+  | { type: 'history:sessions' }
+  // Token gated. Unlike client:presence, which is ephemeral and describes the client, this writes
+  // durable state to disk that changes what a later session is told it has already seen.
+  | ({ type: 'event:read'; id: string } & ControlToken);
