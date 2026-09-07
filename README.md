@@ -200,7 +200,16 @@ the log's recent events, the server sends the client its own `event:read` for wh
 already knows is read, so a refresh or a reconnect shows the same backlog you left it in rather than
 turning it unread again. The client applies that replay without echoing it straight back as a write,
 since doing so would turn every reconnect into one write per already-read event, a loop that only
-grows as the backlog does.
+grows as the backlog does. A read made while the socket is down is held rather than dropped, and
+flushed once the new connection has its control token, so clearing rows while the page says it is
+reconnecting survives the reconnect too. A read is also broadcast to the other connected clients as
+it is recorded, so two open tabs cannot disagree about what you have already dealt with.
+
+The file is compacted when it passes ten thousand lines, and a compaction rewrites it down to at
+most five thousand: events older than thirty days go, and what is left is taken newest first, each
+event counted along with its own read marker. The gap between the two figures is deliberate. A
+rewrite that filled the file back up to the size that triggered it re-triggered on the very next
+append, which is a full file rewrite for every event that arrives.
 
 That withholding turns on one distinction: `owned` versus watched. An agent this server launched
 through the SDK is `owned`, and its events are always eligible to interrupt you, because you fired
@@ -334,7 +343,7 @@ under different roots apart.
 | DEV_CLIENT_PORT | 5173 | Vite dev server port; its origin is accepted by the websocket check in development |
 | PERMISSION_TIMEOUT | 600000 | ms an agent's tool-approval request waits before it is denied automatically |
 | NOTIFY | 1 | set to 0 to disable the macOS notification sink; every in-app channel is unaffected |
-| DATA_DIR | ~/.agent-world | where the transcript index cache lives; the first persistent state this server writes, kept out of CLAUDE_HOME which belongs to Claude Code |
+| DATA_DIR | ~/.agent-world | where the transcript index cache and the event log live; the first persistent state this server writes, kept out of CLAUDE_HOME which belongs to Claude Code |
 | SOCKET_HALF_CLOSE_MS | 150 | ms between writing a message frame into an external session's inbox socket and half closing the connection; raise it if messages are intermittently lost |
 
 ## Security
