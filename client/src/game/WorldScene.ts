@@ -11,6 +11,7 @@ import { CubicleLayer } from './cubicleLayer.js';
 import { blockedTiles } from './blocked.js';
 import { WalkDriver, pathfindingBlockedTiles, tileForWorldPoint } from './clickToMove.js';
 import { findPath } from './pathfinding.js';
+import { travelPlan } from './travel.js';
 import { EDGE_DWELL_MS, EDGE_SPEED, dragPanDelta, edgePanDirection } from './cameraPan.js';
 import { AgentSprite } from './AgentSprite.js';
 import { ShelfSprite } from './ShelfSprite.js';
@@ -327,15 +328,38 @@ export class WorldScene extends Phaser.Scene {
   }
 
   /**
-   * Sends the camera to an agent without moving the avatar: the attention queue's onGoTo and the
-   * click on a browser notification both land here. A no-op when the agent has already left the
-   * world (its sprite is gone by the time the click or the notification arrives), rather than
-   * throwing, because acting on a stale row in the queue is a normal race, not a bug.
+   * Walks the avatar to an agent and opens its panel on arrival. The single way to reach an agent,
+   * replacing goToAgent, which moved the camera and left you standing across the floor unable to
+   * press E on the thing you had just gone to look at.
+   *
+   * The trip runs on travel.ts's bounded budget rather than at walking speed: this map is 90 by 123
+   * tiles and crossing it honestly takes over thirty seconds, which is the reason the old version
+   * moved the camera only.
    */
-  goToAgent(agentId: string): void {
+  travelTo(agentId: string): void {
     const sprite = this.agentLayer.sprites.get(agentId);
+    // A stale row in the roster, or a notification clicked after the session ended, is a normal
+    // race rather than a bug.
     if (!sprite) return;
-    this.lookAt({ x: sprite.sprite.x, y: sprite.sprite.y });
+    const target = { x: sprite.sprite.x, y: sprite.sprite.y };
+    const arrive = () => {
+      // Checked again on arrival, not only on departure: a session can end during the trip, and
+      // opening a panel for an agent that is gone renders an empty box.
+      if (this.agentLayer.sprites.has(agentId)) this.panel?.open({ kind: 'agent', id: agentId });
+    };
+    const blocked = pathfindingBlockedTiles(this.store.state.map, this.store.state.cubicles, this.store.state.notes);
+    const plan = travelPlan(tileForWorldPoint(this.avatarRef.position.x, this.avatarRef.position.y), tileForWorldPoint(target.x, target.y), blocked);
+    if (!plan) {
+      // No route at all: fall back to what goToAgent used to do, so the feature degrades to looking
+      // rather than to nothing happening.
+      this.lookAt(target);
+      arrive();
+      return;
+    }
+    // The camera comes home for the trip, so you watch yourself arrive instead of being teleported.
+    this.followAvatar();
+    this.glideTween?.stop();
+    this.walker.walk(plan.path, { stepMs: plan.stepMs, onArrive: arrive });
   }
 
   walkToNote(noteId: string) {

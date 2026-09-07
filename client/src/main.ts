@@ -33,17 +33,9 @@ export function boot() {
   const panel = new Panel(ui, store, net, (noteId) => scene.walkToNote(noteId), permissions);
   scene.panel = panel;
 
-  // Shared by the attention queue's row click and a browser notification's onclick: both mean
-  // "take me to this agent", and the camera is how the world does that without disturbing the
-  // avatar's own position.
-  //
-  // It opens the agent's panel as well. Panning alone left you looking at a character with no way
-  // to act on whatever the event was about, which turns the queue into a counter you can only
-  // dismiss: a permission prompt is answered in the panel, and so is everything else.
-  const goToAgent = (agentId: string) => {
-    scene.goToAgent(agentId);
-    panel.open({ kind: 'agent', id: agentId });
-  };
+  // Shared by the roster's row click and a browser notification's onclick: both mean "take me to
+  // this agent". travelTo opens the panel itself once the avatar arrives, so this no longer does.
+  const goToAgent = (agentId: string) => { scene.travelTo(agentId); };
   const roster = new RosterPanel(ui, store.events, () => store.state.agents, goToAgent);
 
   // One Chime for the whole page: a second one would duplicate the AudioContext for no reason,
