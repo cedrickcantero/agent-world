@@ -29,10 +29,22 @@ const state: WorldState = {
 // server it stands in for is a fixture that certifies bugs.
 const CONTROL_TOKEN = `fixture-${randomUUID()}`;
 
+// Every client:presence message this run has received, oldest first. Exists only so a Playwright
+// spec can pin client/src/main.ts's wiring of reportPresenceOnConnect: the unit tests exercise that
+// function against a fake store, and this fixture used to discard client:presence the same way the
+// real server does, which meant deleting the one line that wires it into main.ts left every suite
+// green. See awareness.spec.ts's presence test.
+const presenceLog: Array<{ focused: boolean; canNotify: boolean }> = [];
+
 const http = createServer((req, res) => {
   if (req.method === 'POST' && (req.url ?? '').startsWith('/control-token')) {
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ token: CONTROL_TOKEN }));
+    return;
+  }
+  if (req.method === 'GET' && (req.url ?? '') === '/presence-log') {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(presenceLog));
     return;
   }
   res.writeHead(404).end();
@@ -73,9 +85,10 @@ wss.on('connection', (ws) => {
     if (m.type === 'agent:permission') {
       ws.send(JSON.stringify({ type: 'agent:permission:resolved', agentId: m.agentId, requestId: m.requestId } satisfies ServerMessage));
     }
-    // Presence is reported constantly by a live page. The fixture records nothing and answers
-    // nothing, which is exactly what the real server does with it.
-    if (m.type === 'client:presence') return;
+    // Presence is reported constantly by a live page. The fixture answers nothing, which is exactly
+    // what the real server does with it, but it does record what arrived (see presenceLog above),
+    // which the real server also effectively does by acting on it.
+    if (m.type === 'client:presence') { presenceLog.push({ focused: m.focused, canNotify: m.canNotify }); return; }
     // Watching an agent is the fixture's trigger for pushing an event about it, mirroring how
     // agent:launch is the trigger for pushing a permission prompt above.
     if (m.type === 'agent:watch') {

@@ -125,11 +125,21 @@ export class InterruptPolicy {
     // Someone is looking at the map. The queue, the marker and the sound carry it from here.
     if (presence.clients > 0 && presence.focused) return quiet;
 
+    // This is only the GATE: it reads lastByAgent but does not write it. The write happens below,
+    // and only on a path that actually returns an interrupt. Every event that reaches this line has
+    // passed the gate, but it can still be coalesce-suppressed a few lines down; stamping here (as
+    // this used to) charged the agent for an interrupt it never received, so a burst-suppressed
+    // event silently ate that agent's next real chance to interrupt instead of merely delaying it.
     const last = this.lastByAgent.get(event.agentId);
     if (last !== undefined && now - last <= this.perAgentMs) return quiet;
-    this.lastByAgent.set(event.agentId, now);
 
     this.recent = this.recent.filter((t) => now - t < this.coalesceWindowMs);
+    // If the burst is already summarised and the window still holds enough events to justify that,
+    // this event is coalesce-suppressed: it must not join `recent` (see the comment below) and must
+    // not stamp lastByAgent (see the comment above). It is still in the queue, with full detail,
+    // which is what makes this silence safe.
+    if (this.summarised && this.recent.length >= this.coalesceThreshold) return quiet;
+
     this.recent.push(now);
     let line = text;
     if (this.recent.length > this.coalesceThreshold) {
@@ -137,23 +147,30 @@ export class InterruptPolicy {
       // the individual ones (which is what happened while this only rewrote the text) makes a busy
       // moment noisier than no coalescing at all: five agents produced five notifications, the last
       // two of them summaries. So the first crossing of the threshold emits the summary and every
-      // further event in the same burst is silent on the desktop. It is still in the queue, with
-      // full detail, which is what makes suppressing it safe.
-      if (this.summarised) return quiet;
+      // further event in the same burst is silent on the desktop (handled by the early return above).
       this.summarised = true;
       line = `${this.recent.length} agents need you`;
     } else {
       // Back under the threshold, so the burst is over as far as the desktop is concerned and the
       // next one gets a summary of its own. Reset here rather than only when the window empties: a
-      // steady trickle keeps `recent` non-empty forever and would otherwise stay muted for good.
+      // steady trickle of events that all actually interrupt would otherwise keep `recent` non-empty
+      // forever and stay muted for good. Suppressed events no longer push into `recent` at all (see
+      // above), so a steady trickle above the threshold still drains back out once the burst that
+      // crossed it has aged out of the window, instead of staying stuck above threshold forever.
       this.summarised = false;
     }
 
     // A connected background tab can deep link back to the agent, which osascript cannot, so it is
     // preferred whenever it is actually able to raise a notification.
     const viaClient = presence.clients > 0 && presence.canNotify;
-    if (viaClient) return { inApp: true, sound, interrupt: 'client', text: line };
-    if (this.osascriptEnabled) return { inApp: true, sound, interrupt: 'osascript', text: line };
+    // The stamp happens on these two returns, and nowhere else, because these are the only paths
+    // that actually reach the person: the per-agent budget must track real interrupts, not
+    // candidates that passed the gate above and were then swallowed by coalescing.
+    if (viaClient) { this.lastByAgent.set(event.agentId, now); return { inApp: true, sound, interrupt: 'client', text: line }; }
+    if (this.osascriptEnabled) { this.lastByAgent.set(event.agentId, now); return { inApp: true, sound, interrupt: 'osascript', text: line }; }
+    // No channel was available at all (osascript disabled and no client), so nothing reached the
+    // person either. Do not stamp: charging the budget for a no-op interrupt would be the same bug
+    // as the coalesce case above, just from a different cause.
     return { inApp: true, sound, interrupt: 'none', text: line };
   }
 

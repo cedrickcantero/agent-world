@@ -225,6 +225,54 @@ describe('InterruptPolicy coalescing', () => {
   });
 });
 
+describe('InterruptPolicy coalesce-suppressed budget', () => {
+  // A coalesce-suppressed event never reaches the desktop. If it still stamps lastByAgent, the
+  // agent it belongs to is charged for an interrupt that never happened, and its next real event
+  // gets silently dropped instead of merely delayed. That is worse than no coalescing at all: it
+  // is exactly the failure the feature exists to prevent (a permission prompt nobody is told about).
+  it('lets an agent whose event was coalesce-suppressed still raise a desktop interrupt once its own window has passed', () => {
+    const { policy, advance } = policyAt();
+    // Five agents interrupt inside the same coalesce window. The fourth crosses the threshold and
+    // becomes the one summary; the fifth arrives while the burst is already summarised, so it is
+    // coalesce-suppressed and never actually reaches the desktop.
+    for (const id of ['one', 'two', 'three', 'four', 'five']) {
+      policy.decide(event({ id: `e-${id}`, agentId: id, agentName: id }), away, false);
+    }
+    // Well past the burst. If the suppressed event above had wrongly stamped lastByAgent, agent
+    // five would still be inside its (bogus) 30 second per-agent window here and would be dropped
+    // outright, not delayed. Agent five never got a real interrupt, so it must still be free to
+    // raise one now.
+    advance(15_000);
+    const later = policy.decide(event({ id: 'e-five-2', agentId: 'five', agentName: 'five' }), away, false);
+    expect(later.interrupt).toBe('osascript');
+  });
+
+  // The other half of the same bug: a coalesce-suppressed event also must not feed `recent`, or the
+  // counter that decides whether the burst is still ongoing never drops back under the threshold.
+  it('does not go permanently silent under sustained load above the coalesce threshold', () => {
+    const { policy, advance } = policyAt();
+    const interrupts: number[] = [];
+    // Roughly twenty busy agents at the default per-agent pace (30s), staggered evenly, produce a
+    // steady trickle of one candidate event every 1501ms forever: comfortably more than the
+    // coalesce threshold (3) inside every 10 second window, and exactly the "steady trickle" case
+    // called out in the comment above the coalescing reset in policy.ts.
+    const STEP = 1_501;
+    let t = 0;
+    for (let i = 0; i < 200; i++) {
+      const agentId = `busy-${i % 20}`;
+      const d = policy.decide(event({ id: `sustained-${i}`, agentId, agentName: agentId }), away, false);
+      if (d.interrupt !== 'none') interrupts.push(t);
+      advance(STEP);
+      t += STEP;
+    }
+    // The run covers roughly five minutes of sustained load. A healthy policy keeps producing
+    // occasional interrupts throughout, not just the initial burst and its one summary: once
+    // `recent` is allowed to drain below the threshold again, the next candidate event is free to
+    // interrupt (individually, or as the start of a new summary).
+    expect(interrupts.some((time) => time > 100_000)).toBe(true);
+  });
+});
+
 describe('InterruptPolicy wording', () => {
   it('names the agent and what happened', () => {
     const { policy } = policyAt();

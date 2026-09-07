@@ -63,3 +63,18 @@ test('the character marks while an event is unread', async ({ page }) => {
   await page.evaluate(() => (window as any).__app.net.send({ type: 'agent:watch', agentId: 'sess1', watch: true }));
   await expect(page.locator('.ov.needs-you')).toHaveCount(1);
 });
+
+test('reports presence to the server once connected', async ({ page, request }) => {
+  await ready(page);
+  // startPresence's own report on boot goes out while the socket is still CONNECTING and wsClient
+  // drops it (see client/src/ui/presence.ts). The only thing that gets a client:presence message
+  // to actually leave the page is main.ts wiring reportPresenceOnConnect to the store's connection
+  // event. The unit tests only exercise reportPresenceOnConnect against a fake store, so deleting
+  // that one line of wiring in main.ts left every other suite green; this is the one place that
+  // catches it, by asking the fixture server what it actually received on the wire.
+  await expect.poll(async () => {
+    const res = await request.get('http://127.0.0.1:4310/presence-log');
+    const log = await res.json();
+    return log.length;
+  }).toBeGreaterThan(0);
+});
