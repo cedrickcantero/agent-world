@@ -16,14 +16,22 @@ export class EventStore {
     return () => { this.listeners = this.listeners.filter((l) => l !== listener); };
   }
 
-  add(event: WorldEvent): void {
-    if (this.events.some((e) => e.id === event.id)) return;
+  /**
+   * Adds an event, and reports whether it was actually new.
+   *
+   * The return value matters: the server replays recent events on every reconnect, so a duplicate
+   * is routine, not exceptional. A caller that treats every add() as news plays the cue and fires a
+   * browser notification for something that happened before the page reloaded.
+   */
+  add(event: WorldEvent): boolean {
+    if (this.events.some((e) => e.id === event.id)) return false;
     this.events.unshift(event);
     if (this.events.length > EVENT_MAX) {
       const dropped = this.events.splice(EVENT_MAX);
       for (const d of dropped) this.read.delete(d.id);
     }
     this.emit();
+    return true;
   }
 
   all(): WorldEvent[] { return [...this.events]; }
@@ -34,6 +42,25 @@ export class EventStore {
   }
   markRead(id: string): void { this.read.add(id); this.emit(); }
   markAllRead(): void { for (const e of this.events) this.read.add(e.id); this.emit(); }
+
+  /**
+   * Marks every held event matching `match` as read.
+   *
+   * This exists because clicking a row in the queue was the only thing that could ever clear an
+   * event. Approving the permission the event was about, or the session it was about exiting, left
+   * the pill, the character marker and the minimap dot lit with nothing left to act on, and the
+   * only way to clear them was to go and click a row for something you had already dealt with.
+   * Store.apply calls this when the server says the thing is done (see store.ts).
+   */
+  markReadWhere(match: (e: WorldEvent) => boolean): void {
+    let changed = false;
+    for (const e of this.events) {
+      if (match(e) && !this.read.has(e.id)) { this.read.add(e.id); changed = true; }
+    }
+    // Only emit on a real change: this runs on every permission resolution and every agent removal,
+    // and a no-op re-render of the top bar and the queue on each of those is pure noise.
+    if (changed) this.emit();
+  }
 
   private emit(): void { for (const l of this.listeners) l(); }
 }

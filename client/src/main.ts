@@ -10,7 +10,7 @@ import { LaunchPanel } from './ui/launchPanel.js';
 import { PermissionStore } from './ui/permissions.js';
 import { followLaunch } from './state/followLaunch.js';
 import { AttentionPanel } from './ui/attention.js';
-import { startPresence } from './ui/presence.js';
+import { startPresence, reportPresenceOnConnect } from './ui/presence.js';
 import { Chime } from './ui/sound.js';
 
 export function boot() {
@@ -36,7 +36,14 @@ export function boot() {
   // Shared by the attention queue's row click and a browser notification's onclick: both mean
   // "take me to this agent", and the camera is how the world does that without disturbing the
   // avatar's own position.
-  const goToAgent = (agentId: string) => scene.goToAgent(agentId);
+  //
+  // It opens the agent's panel as well. Panning alone left you looking at a character with no way
+  // to act on whatever the event was about, which turns the queue into a counter you can only
+  // dismiss: a permission prompt is answered in the panel, and so is everything else.
+  const goToAgent = (agentId: string) => {
+    scene.goToAgent(agentId);
+    panel.open({ kind: 'agent', id: agentId });
+  };
   const attention = new AttentionPanel(ui, store.events, goToAgent);
 
   // One Chime for the whole page: a second one would duplicate the AudioContext for no reason,
@@ -54,8 +61,6 @@ export function boot() {
   };
 
   new TopBar(ui, store, (p) => scene.agentLayer?.setProjectFilter(p), () => launchPanel.open(), {
-    approvals: permissions,
-    onOpenApproval: (agentId) => panel.open({ kind: 'agent', id: agentId }),
     onToggleAttention: () => attention.toggle(),
     isMuted: () => chime.muted,
     onToggleMute,
@@ -65,24 +70,31 @@ export function boot() {
 
   // Tells the server whether this page is focused and able to raise a browser notification, so
   // the server can pick the right channel for an interrupt instead of guessing.
-  startPresence(net.send);
+  const presence = startPresence(net.send);
+  // The report above goes out while the socket is still CONNECTING and wsClient drops it, so the
+  // server would otherwise keep its conservative default of "nobody is here" for the life of the
+  // page and notify your desktop while you sat looking at the map. Re-report on every open, which
+  // also covers a reconnect to a restarted server that has never heard of this page. Registering
+  // after connect() is safe: a websocket cannot open synchronously inside connect().
+  reportPresenceOnConnect((fn) => store.on(fn), presence);
 
   // The chime and the browser notification both react to a new event landing in the queue, not
-  // to EventStore.on (which also fires on markRead/markAllRead and would replay the cue for
-  // actions that never happened). store.events.all()[0] is the event Store.apply just unshifted,
-  // read straight back rather than threaded through StoreEvent, which carries no payload for
-  // 'event' on purpose (see store.ts).
+  // to EventStore.on (which also fires on markRead/markReadWhere and would replay the cue for
+  // actions that never happened). The event comes with the store event: reading it back off the
+  // store would give whatever is newest, which is not the same thing once the server replays.
   store.on((e) => {
     if (e.type !== 'event') return;
-    chime.play();
-    const latest = store.events.all()[0];
+    // The cue is the server's call, not the client's. It is off for an agent this server neither
+    // launched nor was asked to watch, and off when the policy rate limited the agent, which is
+    // what stops an external session in your own terminal chiming at the end of every turn.
+    if (e.event.sound) chime.play();
     // interrupt is set only on the one copy of the event sent to the client the server picked to
     // raise a notification on; absent on every other client, and absent when the server used
     // osascript instead. Still gated on the live permission here: a client can go from granted to
     // denied after the server made its choice, and firing anyway would throw.
-    if (latest?.interrupt && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-      const notification = new Notification('Agent World', { body: latest.interrupt });
-      notification.onclick = () => { window.focus(); goToAgent(latest.agentId); };
+    if (e.event.interrupt && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+      const notification = new Notification('Agent World', { body: e.event.interrupt });
+      notification.onclick = () => { window.focus(); goToAgent(e.event.agentId); };
     }
   });
 

@@ -9,18 +9,11 @@ export function resolveProjectFilter(selected: string | null, projects: readonly
   return selected && projects.includes(selected) ? selected : null;
 }
 
-// Just enough of PermissionStore for the agent panel's own Allow/Deny wiring (unchanged by the
-// attention queue): a permission prompt is still answered exactly as it always was, this type
-// just no longer drives the top bar's counter. Kept so a test can pass a plain object, and
-// PermissionStore satisfies it as it stands.
-export interface PendingApprovals {
-  count(): number;
-  oldest(): { agentId: string } | undefined;
-}
-
+// The top bar's optional hooks. It used to also take a PendingApprovals and an onOpenApproval,
+// left over from when the pill counted permission prompts; the pill has counted EventStore.unread()
+// since the attention queue landed, nothing read either field, and no [data-approvals] element
+// exists to click. Permission prompts are still answered in the agent panel exactly as before.
 export interface TopBarApprovals {
-  approvals?: PendingApprovals;
-  onOpenApproval?: (agentId: string) => void;
   // Wired to AttentionPanel.toggle() by the caller that owns one. Optional, and a no-op when
   // absent, so a TopBar built without a queue (as in most of the tests above) never crashes.
   onToggleAttention?: () => void;

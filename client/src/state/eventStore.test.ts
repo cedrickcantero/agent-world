@@ -26,10 +26,13 @@ describe('EventStore', () => {
     expect(s.unread()).toBe(0);
   });
 
-  it('ignores an id it already holds', () => {
+  // The boolean is what tells a caller a replayed event is not news. The server replays its recent
+  // events on every reconnect so a refreshed page can rebuild its queue, and a caller that treats
+  // every add() as new chimes and re-notifies for things that happened before the reload.
+  it('ignores an id it already holds, and says whether the add was new', () => {
     const s = new EventStore();
-    s.add(event({ id: 'a' }));
-    s.add(event({ id: 'a' }));
+    expect(s.add(event({ id: 'a' }))).toBe(true);
+    expect(s.add(event({ id: 'a' }))).toBe(false);
     expect(s.all()).toHaveLength(1);
   });
 
@@ -50,6 +53,34 @@ describe('EventStore', () => {
     expect(s.unreadFor('sess2')).toBe(false);
     s.markRead('a');
     expect(s.unreadFor('sess1')).toBe(false);
+  });
+
+  // Clicking a row in the queue used to be the only thing that could ever clear an event, so
+  // approving the permission it was about left the pill, the character marker and the minimap dot
+  // lit with nothing left to act on.
+  it('marks every matching event read, and only those', () => {
+    const s = new EventStore();
+    s.add(event({ id: 'req-1', kind: 'permission:requested', agentId: 'sess1' }));
+    s.add(event({ id: 'req-2', kind: 'permission:requested', agentId: 'sess2' }));
+    s.add(event({ id: 'turn-1', kind: 'turn:ended', agentId: 'sess1' }));
+    s.markReadWhere((e) => e.kind === 'permission:requested' && e.id === 'req-1');
+    expect(s.isRead('req-1')).toBe(true);
+    expect(s.isRead('req-2')).toBe(false);
+    expect(s.unreadFor('sess1')).toBe(true);
+    expect(s.unread()).toBe(2);
+  });
+
+  // The top bar and the open queue both re-render on every emit, and this runs on every permission
+  // resolution and every agent removal, most of which match nothing.
+  it('does not notify listeners when nothing matched', () => {
+    const s = new EventStore();
+    s.add(event({ id: 'a' }));
+    const seen = vi.fn();
+    s.on(seen);
+    s.markReadWhere((e) => e.id === 'nothing-like-this');
+    expect(seen).not.toHaveBeenCalled();
+    s.markReadWhere((e) => e.id === 'a');
+    expect(seen).toHaveBeenCalledTimes(1);
   });
 
   it('notifies listeners on add and on read', () => {

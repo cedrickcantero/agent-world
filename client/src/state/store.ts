@@ -1,4 +1,4 @@
-import type { Agent, ClientMessage, Note, PermissionContext, ServerMessage, TailLine, WorldState } from '@agent-world/shared';
+import type { Agent, ClientMessage, Note, PermissionContext, ServerMessage, TailLine, WorldEvent, WorldState } from '@agent-world/shared';
 import { EventStore } from './eventStore.js';
 
 export type StoreEvent =
@@ -10,7 +10,12 @@ export type StoreEvent =
   | { type: 'agent:permission'; agentId: string; requestId: string; tool: string; input: unknown; context?: PermissionContext }
   | { type: 'agent:permission:resolved'; agentId: string; requestId: string }
   | { type: 'agent:launched'; agentId: string }
-  | { type: 'event' }
+  // Carries the event it is about. It used to carry nothing, and the one listener that needs the
+  // payload (main.ts, for the cue and the browser notification) read it back as events.all()[0].
+  // That is the newest event in the store, which is not the same thing: a duplicate arriving from
+  // the server's replay still emitted, and the listener would then chime and re-notify for whatever
+  // unrelated event happened to be at the head of the list.
+  | { type: 'event'; event: WorldEvent }
   | { type: 'agent:send:result'; agentId: string; ok: boolean; reason?: string };
 
 const TAIL_MAX = 30;
@@ -50,6 +55,11 @@ export class Store {
       }
       case 'agent:remove':
         this.state.agents = this.state.agents.filter((a) => a.id !== msg.id);
+        // The agent is gone, so a "finished" event about it has nothing left to act on: clear it,
+        // or the pill keeps counting an agent that is no longer in the world and the only way to
+        // clear it is to click a row for something already over. Only session:ended, because a
+        // permission prompt or a stall for an agent that then vanished is still worth reading.
+        this.events.markReadWhere((e) => e.agentId === msg.id && e.kind === 'session:ended');
         this.emit({ type: 'agent:remove', id: msg.id }); break;
       case 'agent:tail': {
         const a = this.agent(msg.id);
@@ -75,10 +85,19 @@ export class Store {
         this.emit({ type: 'agent:permission', agentId: msg.agentId, requestId: msg.requestId, tool: msg.tool, input: msg.input, context: msg.context });
         break;
       case 'agent:permission:resolved':
+        // Answering the prompt is what "dealing with" a permission:requested event means, so the
+        // queue entry, the character marker and the minimap dot clear here rather than waiting for
+        // a click on a row about a decision the user has already made. The event's id IS the
+        // requestId for this kind (see server/src/index.ts, where it is built), which is what makes
+        // the match exact rather than a guess by agent.
+        this.events.markReadWhere((e) => e.kind === 'permission:requested' && e.id === msg.requestId);
         this.emit({ type: 'agent:permission:resolved', agentId: msg.agentId, requestId: msg.requestId });
         break;
       case 'agent:launched': this.emit({ type: 'agent:launched', agentId: msg.agentId }); break;
-      case 'event': this.events.add(msg.event); this.emit({ type: 'event' }); break;
+      // Emitted only when the event was actually new. The server replays recent events on every
+      // reconnect so a page refresh can rebuild its queue, which makes a duplicate routine: emitting
+      // for one would chime and re-notify for something that happened before the reload.
+      case 'event': if (this.events.add(msg.event)) this.emit({ type: 'event', event: msg.event }); break;
       // Forwarded, not stored: whether a send got through belongs to the box the user typed into,
       // which is the panel's business and never part of WorldState.
       case 'agent:send:result':

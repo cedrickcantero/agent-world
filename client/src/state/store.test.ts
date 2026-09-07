@@ -1,10 +1,13 @@
 import { describe, it, expect } from 'vitest';
-import type { Agent, Desk, Note, WorldState } from '@agent-world/shared';
+import type { Agent, Desk, Note, WorldEvent, WorldState } from '@agent-world/shared';
 import { Store } from './store.js';
 
 const agent = (id: string): Agent => ({ id, kind: 'session', name: id, project: 'p', cwd: '/p', startedAt: 0, lastActivityAt: 0, status: 'working', tail: [], tasks: [], messageable: false, owned: false, spriteIndex: 0, position: { x: 1, y: 1 } });
 const note = (id: string): Note => ({ id, vaultId: 'V', title: id, folder: '', relPath: `${id}.md`, frontmatter: {}, position: { x: 1, y: 1 } });
 const desk = (path: string): Desk => ({ id: path, name: path.split('/').pop()!, path, position: { x: 1, y: 1 } });
+const worldEvent = (over: Partial<WorldEvent> = {}): WorldEvent => ({
+  id: 'e1', kind: 'turn:ended', agentId: 'a', agentName: 'a', project: 'p', owned: true, at: 0, ...over,
+});
 const snapshot = (): WorldState => ({ agents: [agent('a')], notes: [note('V/n')], vaults: [{ id: 'V', name: 'V', path: '/v', noteCount: 1 }], links: [], desks: [], cubicles: [], parseFailures: 0, map: { width: 51, height: 20, dividerX: 23 } });
 
 describe('Store', () => {
@@ -87,6 +90,57 @@ describe('Store', () => {
       { type: 'agent:permission:resolved', agentId: 'a', requestId: 'r1' },
       { type: 'agent:launched', agentId: 'b' },
     ]);
+  });
+
+  // The 'event' case had no direct test at all, which is how it came to emit for a duplicate and to
+  // emit without the payload the one listener that matters needs.
+  it('stores an event and emits it with its payload', () => {
+    const s = new Store();
+    const events: any[] = [];
+    s.on((e) => events.push(e));
+    const e = worldEvent({ id: 'e1', sound: true, interrupt: 'a is waiting for you' });
+    s.apply({ type: 'event', event: e });
+    expect(s.events.all()).toEqual([e]);
+    expect(events).toEqual([{ type: 'event', event: e }]);
+  });
+
+  // The server replays its recent events on every reconnect so a refreshed page can rebuild its
+  // queue. Emitting for a replayed one would chime and re-raise a browser notification for
+  // something that happened before the reload.
+  it('does not emit for an event it already holds', () => {
+    const s = new Store();
+    s.apply({ type: 'event', event: worldEvent({ id: 'e1' }) });
+    const events: any[] = [];
+    s.on((e) => events.push(e));
+    s.apply({ type: 'event', event: worldEvent({ id: 'e1' }) });
+    expect(events).toEqual([]);
+    expect(s.events.all()).toHaveLength(1);
+  });
+
+  // Approving the permission is what dealing with a permission:requested event means. Without this
+  // the pill, the character marker and the minimap dot stayed lit for a decision already made, and
+  // the only way to clear them was clicking a queue row about it.
+  it('marks a permission event read when the permission resolves', () => {
+    const s = new Store();
+    s.apply({ type: 'event', event: worldEvent({ id: 'r1', kind: 'permission:requested', requestId: 'r1' }) });
+    s.apply({ type: 'event', event: worldEvent({ id: 'r2', kind: 'permission:requested', requestId: 'r2' }) });
+    expect(s.events.unread()).toBe(2);
+    s.apply({ type: 'agent:permission:resolved', agentId: 'a', requestId: 'r1' });
+    expect(s.events.isRead('r1')).toBe(true);
+    expect(s.events.unread()).toBe(1);
+  });
+
+  // A session that has left the world cannot be visited, so a "finished" event about it is a
+  // counter with nothing behind it.
+  it('marks a session:ended event read when the agent is removed, leaving other kinds alone', () => {
+    const s = new Store();
+    s.apply({ type: 'event', event: worldEvent({ id: 'done', kind: 'session:ended', agentId: 'a' }) });
+    s.apply({ type: 'event', event: worldEvent({ id: 'stall', kind: 'agent:stalled', agentId: 'a' }) });
+    s.apply({ type: 'event', event: worldEvent({ id: 'other', kind: 'session:ended', agentId: 'b' }) });
+    s.apply({ type: 'agent:remove', id: 'a' });
+    expect(s.events.isRead('done')).toBe(true);
+    expect(s.events.isRead('stall')).toBe(false);
+    expect(s.events.isRead('other')).toBe(false);
   });
 
   it('tracks connection state', () => {
