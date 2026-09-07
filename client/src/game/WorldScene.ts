@@ -326,6 +326,18 @@ export class WorldScene extends Phaser.Scene {
     this.walker.walk(path);
   }
 
+  /**
+   * Sends the camera to an agent without moving the avatar: the attention queue's onGoTo and the
+   * click on a browser notification both land here. A no-op when the agent has already left the
+   * world (its sprite is gone by the time the click or the notification arrives), rather than
+   * throwing, because acting on a stale row in the queue is a normal race, not a bug.
+   */
+  goToAgent(agentId: string): void {
+    const sprite = this.agentLayer.sprites.get(agentId);
+    if (!sprite) return;
+    this.lookAt({ x: sprite.sprite.x, y: sprite.sprite.y });
+  }
+
   walkToNote(noteId: string) {
     const shelf = this.libraryLayer.shelves.get(noteId);
     if (!shelf) return;

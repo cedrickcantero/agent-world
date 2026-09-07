@@ -9,6 +9,9 @@ import { Panel } from './ui/panel.js';
 import { LaunchPanel } from './ui/launchPanel.js';
 import { PermissionStore } from './ui/permissions.js';
 import { followLaunch } from './state/followLaunch.js';
+import { AttentionPanel } from './ui/attention.js';
+import { startPresence } from './ui/presence.js';
+import { Chime } from './ui/sound.js';
 
 export function boot() {
   const overlayRoot = document.createElement('div');
@@ -29,12 +32,59 @@ export function boot() {
   const permissions = new PermissionStore();
   const panel = new Panel(ui, store, net, (noteId) => scene.walkToNote(noteId), permissions);
   scene.panel = panel;
+
+  // Shared by the attention queue's row click and a browser notification's onclick: both mean
+  // "take me to this agent", and the camera is how the world does that without disturbing the
+  // avatar's own position.
+  const goToAgent = (agentId: string) => scene.goToAgent(agentId);
+  const attention = new AttentionPanel(ui, store.events, goToAgent);
+
+  // One Chime for the whole page: a second one would duplicate the AudioContext for no reason,
+  // since every event kind shares the same cue.
+  const chime = new Chime();
+  const onToggleMute = () => {
+    chime.setMuted(!chime.muted);
+    // Notification permission can only be requested from a real user gesture, and this click on
+    // the mute toggle is the only gesture this page offers for it. Asking on load would be
+    // silently ignored by the browser and would train the user to associate the prompt with
+    // nothing they did.
+    if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
+      void Notification.requestPermission();
+    }
+  };
+
   new TopBar(ui, store, (p) => scene.agentLayer?.setProjectFilter(p), () => launchPanel.open(), {
     approvals: permissions,
     onOpenApproval: (agentId) => panel.open({ kind: 'agent', id: agentId }),
+    onToggleAttention: () => attention.toggle(),
+    isMuted: () => chime.muted,
+    onToggleMute,
   });
   // Opens the panel of an agent launched from here, once the watcher has put it in the world.
   followLaunch(store, (agentId) => panel.open({ kind: 'agent', id: agentId }));
+
+  // Tells the server whether this page is focused and able to raise a browser notification, so
+  // the server can pick the right channel for an interrupt instead of guessing.
+  startPresence(net.send);
+
+  // The chime and the browser notification both react to a new event landing in the queue, not
+  // to EventStore.on (which also fires on markRead/markAllRead and would replay the cue for
+  // actions that never happened). store.events.all()[0] is the event Store.apply just unshifted,
+  // read straight back rather than threaded through StoreEvent, which carries no payload for
+  // 'event' on purpose (see store.ts).
+  store.on((e) => {
+    if (e.type !== 'event') return;
+    chime.play();
+    const latest = store.events.all()[0];
+    // interrupt is set only on the one copy of the event sent to the client the server picked to
+    // raise a notification on; absent on every other client, and absent when the server used
+    // osascript instead. Still gated on the live permission here: a client can go from granted to
+    // denied after the server made its choice, and firing anyway would throw.
+    if (latest?.interrupt && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+      const notification = new Notification('Agent World', { body: latest.interrupt });
+      notification.onclick = () => { window.focus(); goToAgent(latest.agentId); };
+    }
+  });
 
   const paused = document.createElement('div'); paused.id = 'paused'; paused.textContent = 'reconnecting to server'; paused.hidden = true; ui.appendChild(paused);
   store.on((e) => { if (e.type === 'connection') paused.hidden = e.connected; });

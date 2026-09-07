@@ -24,6 +24,13 @@ export interface TopBarApprovals {
   // Wired to AttentionPanel.toggle() by the caller that owns one. Optional, and a no-op when
   // absent, so a TopBar built without a queue (as in most of the tests above) never crashes.
   onToggleAttention?: () => void;
+  // Read on every render rather than captured once, because the Chime's mute flag can change
+  // from outside this render (a click on the toggle itself, or main.ts's own wiring), and a
+  // captured boolean would leave the button showing stale state.
+  isMuted?: () => boolean;
+  // Wired to Chime.setMuted by the caller that owns one, and also where main.ts asks for
+  // notification permission: that request needs a real user gesture, and this click is it.
+  onToggleMute?: () => void;
 }
 
 export class TopBar {
@@ -50,6 +57,12 @@ export class TopBar {
     this.el.addEventListener('click', (ev) => {
       if ((ev.target as HTMLElement).closest('[data-launch]')) this.onLaunch?.();
       if ((ev.target as HTMLElement).closest('[data-attention]')) this.pending.onToggleAttention?.();
+      if ((ev.target as HTMLElement).closest('[data-mute]')) {
+        this.pending.onToggleMute?.();
+        // Not a store change, so the render() below (triggered by store/event listeners) would
+        // never pick it up on its own: force one so the label flips on the same click.
+        this.render();
+      }
     });
   }
 
@@ -81,6 +94,7 @@ export class TopBar {
       ${s.vaults.map((v) => `<span class="pill">${esc(v.name)} ${v.noteCount}</span>`).join('')}
       ${s.parseFailures ? `<span class="pill warn">${s.parseFailures} parse failures</span>` : ''}
       ${attention ? `<button type="button" class="pill attention" data-attention>${attention} ${attention === 1 ? 'needs' : 'need'} you</button>` : ''}
+      ${this.pending.onToggleMute ? `<button type="button" class="pill mute" data-mute>${this.pending.isMuted?.() ? 'unmute' : 'mute'}</button>` : ''}
       <span class="spacer"></span>
       <label>filter <select name="project"><option value="">all projects</option>${projects.map((p) => `<option value="${esc(p)}" ${p === selected ? 'selected' : ''}>${esc(p)}</option>`).join('')}</select></label>
       <button type="button" data-launch>+ launch agent</button>
