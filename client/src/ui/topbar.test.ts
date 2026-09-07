@@ -1,9 +1,8 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi } from 'vitest';
 import { resolveProjectFilter, TopBar } from './topbar.js';
-import { PermissionStore } from './permissions.js';
 import { Store } from '../state/store.js';
-import type { Desk, WorldState } from '@agent-world/shared';
+import type { Desk, WorldEvent, WorldState } from '@agent-world/shared';
 
 describe('resolveProjectFilter', () => {
   it('keeps the selected project when it still has agents', () => {
@@ -90,54 +89,55 @@ describe('TopBar', () => {
   });
 });
 
-// A pending approval only ever rendered inside that agent's panel, so with the panel closed (or
-// showing another agent) the user was never told a request was waiting, and it auto denied after
-// ten minutes having never been seen.
-describe('TopBar: pending approvals', () => {
+// A pending event only ever rendered inside that agent's panel, so with the panel closed (or
+// showing another agent) the user was never told something happened, and a permission prompt
+// specifically auto denied after ten minutes having never been seen. The pill generalises from
+// approvals alone (PermissionStore's count) to every kind of event (EventStore's unread count),
+// so it now needs a WorldEvent through the store rather than a PermissionStore entry directly.
+describe('TopBar: attention pill', () => {
   const state = (agents: any[] = []): WorldState =>
     ({ agents, notes: [], vaults: [], desks: [], cubicles: [], links: [], parseFailures: 0, map: { width: 51, height: 20, dividerX: 23 } });
+
+  const event = (over: Partial<WorldEvent> = {}): WorldEvent => ({
+    id: 'e1', kind: 'turn:ended', agentId: 'sess1', agentName: 'demo', project: 'demo', owned: true, at: 0, ...over,
+  });
 
   function setup() {
     const root = document.createElement('div');
     document.body.appendChild(root);
     const store = new Store();
-    const permissions = new PermissionStore();
-    const onOpenApproval = vi.fn();
-    const bar = new TopBar(root, store, () => {}, undefined, { approvals: permissions, onOpenApproval });
-    return { root, store, permissions, onOpenApproval, bar, cleanup: () => { bar.destroy(); root.remove(); } };
+    const onToggleAttention = vi.fn();
+    const bar = new TopBar(root, store, () => {}, undefined, { onToggleAttention });
+    return { root, store, onToggleAttention, bar, cleanup: () => { bar.destroy(); root.remove(); } };
   }
 
-  it('shows nothing while nothing is waiting', () => {
+  it('shows nothing while nothing needs attention', () => {
     const { root, store, cleanup } = setup();
     store.apply({ type: 'snapshot', state: state() });
-    expect(root.querySelector('[data-approvals]')).toBeNull();
+    expect(root.querySelector('[data-attention]')).toBeNull();
     cleanup();
   });
 
-  it('shows the count of outstanding approvals and hides it again at zero', () => {
-    const { root, store, permissions, cleanup } = setup();
-    permissions.add({ agentId: 'a1', requestId: 'r1', tool: 'Bash', input: {} });
+  it('shows the count of unread events and hides it again once they are all read', () => {
+    const { root, store, cleanup } = setup();
     store.apply({ type: 'snapshot', state: state() });
-    expect(root.querySelector('[data-approvals]')!.textContent).toContain('1 approval');
+    store.apply({ type: 'event', event: event({ id: 'a' }) });
+    expect(root.querySelector('[data-attention]')!.textContent).toContain('1');
 
-    permissions.add({ agentId: 'a2', requestId: 'r2', tool: 'Bash', input: {} });
-    store.apply({ type: 'snapshot', state: state() });
-    expect(root.querySelector('[data-approvals]')!.textContent).toContain('2 approvals');
+    store.apply({ type: 'event', event: event({ id: 'b' }) });
+    expect(root.querySelector('[data-attention]')!.textContent).toContain('2');
 
-    permissions.resolve('a1', 'r1');
-    permissions.resolve('a2', 'r2');
-    store.apply({ type: 'snapshot', state: state() });
-    expect(root.querySelector('[data-approvals]')).toBeNull();
+    store.events.markAllRead();
+    expect(root.querySelector('[data-attention]')).toBeNull();
     cleanup();
   });
 
-  it('opens the panel of the agent with the oldest waiting request when clicked', () => {
-    const { root, store, permissions, onOpenApproval, cleanup } = setup();
-    permissions.add({ agentId: 'older', requestId: 'r1', tool: 'Bash', input: {} });
-    permissions.add({ agentId: 'newer', requestId: 'r2', tool: 'Bash', input: {} });
+  it('opens the attention queue when the pill is clicked, rather than jumping to one agent', () => {
+    const { root, store, onToggleAttention, cleanup } = setup();
     store.apply({ type: 'snapshot', state: state() });
-    (root.querySelector('[data-approvals]') as HTMLButtonElement).dispatchEvent(new MouseEvent('click', { bubbles: true }));
-    expect(onOpenApproval).toHaveBeenCalledWith('older');
+    store.apply({ type: 'event', event: event() });
+    (root.querySelector('[data-attention]') as HTMLButtonElement).dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    expect(onToggleAttention).toHaveBeenCalledTimes(1);
     cleanup();
   });
 });

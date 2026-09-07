@@ -9,8 +9,10 @@ export function resolveProjectFilter(selected: string | null, projects: readonly
   return selected && projects.includes(selected) ? selected : null;
 }
 
-// Just enough of PermissionStore for the counter, so the top bar does not need the whole class
-// (and a test can pass a plain object). PermissionStore satisfies it as it stands.
+// Just enough of PermissionStore for the agent panel's own Allow/Deny wiring (unchanged by the
+// attention queue): a permission prompt is still answered exactly as it always was, this type
+// just no longer drives the top bar's counter. Kept so a test can pass a plain object, and
+// PermissionStore satisfies it as it stands.
 export interface PendingApprovals {
   count(): number;
   oldest(): { agentId: string } | undefined;
@@ -19,11 +21,15 @@ export interface PendingApprovals {
 export interface TopBarApprovals {
   approvals?: PendingApprovals;
   onOpenApproval?: (agentId: string) => void;
+  // Wired to AttentionPanel.toggle() by the caller that owns one. Optional, and a no-op when
+  // absent, so a TopBar built without a queue (as in most of the tests above) never crashes.
+  onToggleAttention?: () => void;
 }
 
 export class TopBar {
   private el: HTMLElement;
   private off: () => void;
+  private offEvents: () => void;
   private selectedProject: string | null = null;
   private lastHtml = '';
 
@@ -32,6 +38,10 @@ export class TopBar {
     this.el.id = 'topbar';
     root.appendChild(this.el);
     this.off = store.on(() => this.render());
+    // A row read in the queue (or a new event arriving while the queue is closed) changes the
+    // pill's count without any WorldState field changing, so the top bar has to listen to the
+    // event store directly rather than only to the store's own snapshot/delta events.
+    this.offEvents = store.events.on(() => this.render());
     this.render();
     this.el.addEventListener('change', (ev) => {
       const sel = ev.target as HTMLSelectElement;
@@ -39,14 +49,11 @@ export class TopBar {
     });
     this.el.addEventListener('click', (ev) => {
       if ((ev.target as HTMLElement).closest('[data-launch]')) this.onLaunch?.();
-      if ((ev.target as HTMLElement).closest('[data-approvals]')) {
-        const oldest = this.pending.approvals?.oldest();
-        if (oldest) this.pending.onOpenApproval?.(oldest.agentId);
-      }
+      if ((ev.target as HTMLElement).closest('[data-attention]')) this.pending.onToggleAttention?.();
     });
   }
 
-  destroy() { this.off(); this.el.remove(); }
+  destroy() { this.off(); this.offEvents(); this.el.remove(); }
 
   private render() {
     const s = this.store.state;
@@ -59,10 +66,12 @@ export class TopBar {
     const next = resolveProjectFilter(this.selectedProject, projects);
     if (next !== this.selectedProject) { this.selectedProject = next; this.onFilter(next); }
     const selected = this.selectedProject ?? '';
-    // A pending approval renders only inside its own agent's panel, so with that panel closed the
-    // user would otherwise never learn a request is waiting and it would auto deny unseen. The
-    // counter is the always-visible surface, and clicking it jumps to the oldest one.
-    const approvals = this.pending.approvals?.count() ?? 0;
+    // A permission prompt, a turn ending, a session finishing or a stall all render only inside
+    // their own agent's panel, so with that panel closed (or showing another agent) the user would
+    // otherwise never learn one happened. The pill is the always-visible surface, and clicking it
+    // opens the queue rather than jumping straight to any one agent, because the queue covers every
+    // kind of event and not only permission prompts.
+    const attention = this.store.events.unread();
     const html = `
       <span class="brand">AGENT WORLD</span>
       <span class="pill"><i class="dot working"></i>${count('working')} working</span>
@@ -71,7 +80,7 @@ export class TopBar {
       ${s.desks.length ? `<span class="pill">${s.desks.length} ${s.desks.length === 1 ? 'project' : 'projects'}</span>` : ''}
       ${s.vaults.map((v) => `<span class="pill">${esc(v.name)} ${v.noteCount}</span>`).join('')}
       ${s.parseFailures ? `<span class="pill warn">${s.parseFailures} parse failures</span>` : ''}
-      ${approvals ? `<button type="button" class="pill approvals" data-approvals>${approvals} ${approvals === 1 ? 'approval' : 'approvals'} waiting</button>` : ''}
+      ${attention ? `<button type="button" class="pill attention" data-attention>${attention} ${attention === 1 ? 'needs' : 'need'} you</button>` : ''}
       <span class="spacer"></span>
       <label>filter <select name="project"><option value="">all projects</option>${projects.map((p) => `<option value="${esc(p)}" ${p === selected ? 'selected' : ''}>${esc(p)}</option>`).join('')}</select></label>
       <button type="button" data-launch>+ launch agent</button>

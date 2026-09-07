@@ -77,12 +77,24 @@ html, body { margin: 0; height: 100%; background: #07080c; color: #cfd3dc; font-
 #topbar .brand { color: #fff; font-weight: 700; letter-spacing: .08em; }
 #topbar .pill { padding: 2px 8px; border-radius: 10px; background: #161a26; }
 #topbar .pill.warn { background: #5a2a2a; color: #ffb4b4; }
-#topbar button.pill.approvals { background: #4a3a1e; color: #ffd166; border: 1px solid #6a552c; cursor: pointer; font: inherit; }
+#topbar button.pill.attention { background: #4a3a1e; color: #ffd166; border: 1px solid #6a552c; cursor: pointer; font: inherit; }
 #topbar .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 5px; }
 #topbar .dot.working { background: #8fe388; } #topbar .dot.waiting { background: #ffd166; } #topbar .dot.idle { background: #8f97ab; }
 #topbar .spacer { flex: 1; }
 #topbar select, #topbar button { background: #121620; color: #e6e9f0; border: 1px solid #2a3040; border-radius: 4px; padding: 3px 8px; font: inherit; }
 #topbar .conn.on { color: #8fe388; } #topbar .conn.off { color: #ffb4b4; }
+
+/* Anchored under the top bar's right hand side, where the pill that opens it sits. Above the
+   canvas but below the launch modal (z-index 10), so opening the queue never covers a form. */
+.attention-panel { position: fixed; right: 10px; top: 40px; width: 300px; max-height: 50vh; overflow-y: auto; z-index: 5; background: #0d0f16f2; border: 1px solid #1d2230; border-radius: 4px; font-size: 12px; }
+.attention-row { display: flex; gap: 6px; align-items: baseline; padding: 6px 10px; border-bottom: 1px solid #1d2230; cursor: pointer; }
+.attention-row:last-child { border-bottom: none; }
+.attention-row:hover { background: #161a26; }
+.attention-row.read { opacity: 0.5; }
+.attention-row .agent { color: #e6e9f0; }
+.attention-row .what { color: #8a93a8; }
+.attention-row .when { margin-left: auto; color: #565f74; }
+.attention-empty { padding: 10px; color: #8a93a8; }
 #panel { position: absolute; right: 0; top: 36px; bottom: 0; width: 320px; background: #0d0f16f2; border-left: 1px solid #1d2230; font-size: 12px; overflow-y: auto; display: flex; flex-direction: column; }
 #panel[hidden] { display: none; }
 #panel header { display: flex; align-items: baseline; justify-content: space-between; padding: 10px 12px 4px; }
