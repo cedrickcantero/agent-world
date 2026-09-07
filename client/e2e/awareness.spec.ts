@@ -1,0 +1,52 @@
+import { test, expect, type Page } from '@playwright/test';
+
+async function ready(page: Page) {
+  await page.goto('/');
+  await expect(page.locator('#topbar')).toContainText('1 working');
+  // The topbar renders from the store, which fills in as soon as the websocket snapshot lands, and
+  // that can beat Phaser's own create(). Wait for the avatar to actually exist before touching the
+  // scene, or an early test reads `undefined` off a scene that is not built yet.
+  await page.waitForFunction(() => !!(window as any).__app?.scene?.avatar);
+}
+
+// The minimap camera is placed bottom-right with a fixed 10px margin (Minimap.place()), 220x120,
+// the same geometry freeLook.spec.ts reads its own rect from.
+const minimapRect = (page: Page) => page.evaluate(() => {
+  const cams = (window as any).__app.game.scene.getScene('world').cameras.cameras;
+  const mini = cams.find((c: any) => c.name === 'minimap');
+  return { x: mini.x, y: mini.y, width: mini.width, height: mini.height };
+});
+
+test('an event raises the attention pill, and clicking its row travels to the agent', async ({ page }) => {
+  await ready(page);
+  await expect(page.locator('[data-attention]')).toHaveCount(0);
+
+  await page.evaluate(() => (window as any).__app.net.send({ type: 'agent:watch', agentId: 'sess1', watch: true }));
+
+  const pill = page.locator('[data-attention]');
+  await expect(pill).toContainText('1');
+
+  // The fixture agent sits close enough to the avatar's own spawn point that the camera's world
+  // bound clamp (Phaser's BaseCamera#clampX) puts both of them at the same clamped scrollX, so
+  // starting the "did it move" check from the avatar's resting position is not a real assertion.
+  // Send the camera to the far side of the minimap first, the same move freeLook.spec.ts makes, so
+  // "before" is a position genuinely distinct from where the agent is about to send it back to.
+  const r = await minimapRect(page);
+  await page.mouse.click(r.x + r.width - 12, r.y + r.height / 2);
+  await page.waitForTimeout(300);
+
+  const before = await page.evaluate(() => (window as any).__app.scene.cameras.main.scrollX);
+  await pill.click();
+  await expect(page.locator('.attention-row')).toHaveCount(1);
+  await page.locator('.attention-row').click();
+
+  // The camera went to the agent, and the pill cleared because the row was read.
+  await expect.poll(async () => page.evaluate(() => (window as any).__app.scene.cameras.main.scrollX)).not.toBe(before);
+  await expect(page.locator('[data-attention]')).toHaveCount(0);
+});
+
+test('the character marks while an event is unread', async ({ page }) => {
+  await ready(page);
+  await page.evaluate(() => (window as any).__app.net.send({ type: 'agent:watch', agentId: 'sess1', watch: true }));
+  await expect(page.locator('.ov.needs-you')).toHaveCount(1);
+});

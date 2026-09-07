@@ -175,6 +175,44 @@ being published there.
 below). The server writes a small `.command` script that `cd`s into the agent's working directory
 and runs `claude --resume <sessionId>`, then opens it with Terminal.app.
 
+## Attention: events, watching and notifications
+
+Four things can happen to an agent that are worth telling you about, and the server derives all
+four from status transitions it already computes: `turn:ended` fires when an agent moves into
+`waiting`, `session:ended` fires when a session goes `offline` or a subagent finishes,
+`agent:stalled` fires when an agent goes `idle` while it still has a pending or in-progress task,
+and `permission:requested` is not derived at all, it is built directly from the SDK's own
+`onPermission` callback the moment a tool needs your approval. Every one of these is a `WorldEvent`
+carried over the websocket as `{ type: 'event', event }`, and every connected client receives every
+event unconditionally: the attention pill's count, the `needs-you` marker on the agent's overlay
+label and minimap dot, and the one shared chime all read straight from that stream. What the server
+withholds is never the event itself, only whether it also raises a desktop interrupt.
+
+That withholding turns on one distinction: `owned` versus watched. An agent this server launched
+through the SDK is `owned`, and its events are always eligible to interrupt you, because you fired
+it off and walked away on purpose. A session you started yourself in a terminal is not owned, and
+by default its events land in the queue and mark the character quietly, without ever reaching a
+notification, since `turn:ended` fires on every ordinary pause in a session you are already sitting
+in front of. Sending `agent:watch` with `watch: true` for that agent's id opts it back in for the
+connection that sent it, exactly as if it were owned, for the case where you do step away from a
+session you did not launch here. The watch set is held in memory per connection and forgotten on
+reconnect or server restart; there is nothing to clean up and nothing that outlives the process.
+
+An event that clears the owned-or-watched bar still only interrupts if somebody actually needs
+telling. The server tracks three presence states across every connected client: **focused**, where
+at least one tab is visible and has focus, which is treated as already looking at the map and stays
+quiet on every channel; **connected but unfocused with notification permission granted**, where a
+background tab can raise a browser `Notification` that deep links back to the agent on click; and
+**not able to notify from any tab**, whether that means no client is connected at all or every
+connected one has notifications denied or never granted, which falls back to a macOS
+`display notification` through `osascript`. The client reports its own half of this by sending
+`client:presence { focused, canNotify }` on every focus, blur and visibility change, unprompted and
+without a control token, since describing yourself is not an action on an agent.
+
+`NOTIFY=0` turns the `osascript` channel off entirely, for a machine where it is unwelcome or
+unavailable; it does not touch the in-app queue, the marker or the browser notification path, which
+answer to presence alone.
+
 ## Projects on the floor
 
 Set `PROJECT_DIRS` to one or more workspace roots (colon separated, the same shape as `PATH`) and

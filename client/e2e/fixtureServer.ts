@@ -65,6 +65,27 @@ wss.on('connection', (ws) => {
     if (m.type === 'agent:permission') {
       ws.send(JSON.stringify({ type: 'agent:permission:resolved', agentId: m.agentId, requestId: m.requestId } satisfies ServerMessage));
     }
+    // Presence is reported constantly by a live page. The fixture records nothing and answers
+    // nothing, which is exactly what the real server does with it.
+    if (m.type === 'client:presence') return;
+    // Watching an agent is the fixture's trigger for pushing an event about it, mirroring how
+    // agent:launch is the trigger for pushing a permission prompt above.
+    if (m.type === 'agent:watch') {
+      if (!m.watch) return;
+      ws.send(JSON.stringify({
+        type: 'event',
+        event: {
+          id: `fixture-${randomUUID()}`,
+          kind: 'turn:ended',
+          agentId: m.agentId,
+          agentName: 'fixture-agent',
+          project: 'demo',
+          owned: false,
+          at: Date.now(),
+        },
+      } satisfies ServerMessage));
+      return;
+    }
   });
 });
 http.listen(4310, '127.0.0.1', () => console.log('fixture server on 4310'));
