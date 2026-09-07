@@ -483,6 +483,39 @@ describe('startServer event log', () => {
     second.ws.close();
   });
 
+  // Two open tabs must not disagree about what has been dealt with. Events reach every client
+  // unconditionally, so a read that only reached the log left the second tab counting a row the
+  // first had already cleared until it happened to reload.
+  it('broadcasts a read to the other connected clients', async () => {
+    const { port, token, log } = await bootWithLog();
+    await log.append(worldEvent({ id: 'a' }));
+
+    const first = await open(port);
+    await first.nextMessage(); // the replayed event
+    await first.nextMessage(); // the empty event:read
+    const second = await open(port);
+    await second.nextMessage(); // the replayed event
+    await second.nextMessage(); // the empty event:read
+
+    first.ws.send(JSON.stringify({ type: 'event:read', id: 'a', token }));
+
+    // Raced against a timer so that "nothing was broadcast" fails with that sentence rather than
+    // hanging the suite until vitest's own timeout.
+    const arrived = await Promise.race([
+      second.nextMessage(),
+      new Promise((r) => setTimeout(() => r({ type: 'nothing arrived' }), 500)),
+    ]);
+    expect(arrived).toEqual({ type: 'event:read', ids: ['a'] });
+
+    // And never echoed back to the tab that reported it: the reply to this request has to be the
+    // very next thing that client hears.
+    first.ws.send(JSON.stringify({ type: 'history:sessions' }));
+    expect((await first.nextMessage()).type).toBe('history:sessions');
+
+    first.ws.close();
+    second.ws.close();
+  });
+
   it('refuses event:read without the control token', async () => {
     const { port } = await bootWithLog();
     const { ws, nextMessage } = await open(port);

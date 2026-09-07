@@ -226,6 +226,14 @@ export async function startServer(cfg: Config, store: WorldStore, vault: VaultTr
         if (msg.type === 'event:read') {
           if (typeof msg.id !== 'string') return send(socket, { type: 'error', message: 'id must be a string' });
           void eventLog.markRead(msg.id);
+          // Told to the other tabs immediately, not only to the next connection. Events are already
+          // broadcast to every client unconditionally, so a read that was not would leave two open
+          // tabs disagreeing about the same queue: clear a row in one and the other keeps counting
+          // it, marking its character and lighting its minimap dot, until it happens to reload.
+          //
+          // Not sent back to the tab that reported it: it is the one that already knows, and its
+          // own echo guard would drop the message anyway (client/src/state/store.ts).
+          for (const c of clients) if (c !== socket) send(c, { type: 'event:read', ids: [msg.id] });
           return;
         }
         if (msg.type === 'note:get') {
