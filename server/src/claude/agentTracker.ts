@@ -1,12 +1,13 @@
 import { EventEmitter } from 'node:events';
 import { readdir, readFile, stat } from 'node:fs/promises';
 import { basename, join } from 'node:path';
-import type { Agent, TailLine, Task } from '@agent-world/shared';
+import type { Agent, AgentStatus, TailLine, Task, WorldEvent } from '@agent-world/shared';
 import { parseEntry, toTailLines, type Entry } from './entry.js';
 import { deriveStatus } from './status.js';
 import { TranscriptTailer } from './tailer.js';
 import { isPidAlive, readProcStarts, readRegistry, type ProcStartsFor, type RegistryEntry } from './registry.js';
 import { readTasks } from './tasks.js';
+import { deriveEvents, type AgentSnapshot } from '../awareness/events.js';
 
 export interface AgentTrackerOptions {
   claudeHome: string;
@@ -25,6 +26,10 @@ export interface AgentTrackerOptions {
   /** Reports whether an agent id has a live, controller-owned stream that can still take a
    *  message. Injected for the same reason as isOwned. */
   canMessage?: (id: string) => boolean;
+  /** Called with the events implied by one agent's status changing. Injected as a callback rather
+   *  than by importing the notifier, so the tracker keeps knowing nothing about notifications and
+   *  the dependency stays one way, exactly as isOwned and canMessage already do. */
+  onEvents?: (events: WorldEvent[]) => void;
 }
 
 const TAIL_MAX = 30;
@@ -52,6 +57,7 @@ interface Tracked {
   registry?: RegistryEntry;
   finishedAt?: number;
   lastEmitted?: string;
+  lastStatus?: AgentStatus;
 }
 
 export function spriteIndexFor(id: string): number {
@@ -78,6 +84,7 @@ export class AgentTracker extends EventEmitter {
   private readonly subagentGraceMs: number;
   private readonly isOwned: (id: string) => boolean;
   private readonly canMessage: (id: string) => boolean;
+  private readonly onEvents: (events: WorldEvent[]) => void;
   private readonly tracked = new Map<string, Tracked>();
   // Holds the in-flight poll so a second caller that arrives before it settles gets that same
   // promise back instead of starting its own pass. TranscriptTailer.readNew() is not re-entrant
@@ -98,6 +105,7 @@ export class AgentTracker extends EventEmitter {
     this.subagentGraceMs = opts.subagentGraceMs ?? 60000;
     this.isOwned = opts.isOwned ?? (() => false);
     this.canMessage = opts.canMessage ?? (() => false);
+    this.onEvents = opts.onEvents ?? (() => {});
   }
 
   agents(): Agent[] {
@@ -287,6 +295,18 @@ export class AgentTracker extends EventEmitter {
     // The session's socket path is deliberately not on the Agent: the read-only half of the
     // websocket is open to any local client with no control token, and the only reader the path
     // ever had is the socket adapter, which asks socketPathFor for it directly.
+    const events = deriveEvents(
+      t.lastStatus === undefined ? undefined : { ...snapshotOf(agent), status: t.lastStatus },
+      snapshotOf(agent),
+      now,
+    );
+    t.lastStatus = agent.status;
+    if (events.length) this.onEvents(events);
     return agent;
   }
+}
+
+/** The AgentSnapshot view of a fully built Agent. Kept next to toAgent so the two cannot drift. */
+function snapshotOf(a: Agent): AgentSnapshot {
+  return { id: a.id, name: a.name, project: a.project, owned: a.owned, kind: a.kind, status: a.status, tasks: a.tasks };
 }

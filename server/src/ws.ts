@@ -7,7 +7,7 @@ import { stat, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { WebSocket } from 'ws';
-import type { ClientMessage, ServerMessage } from '@agent-world/shared';
+import type { ClientMessage, ServerMessage, WorldEvent } from '@agent-world/shared';
 import { allowedOrigins, isLoopbackHost, type Config } from './config.js';
 import type { WorldStore } from './world.js';
 import type { VaultTracker } from './vault/vaultTracker.js';
@@ -24,10 +24,11 @@ function reasonFor(e: unknown): string {
 
 const ALLOWED_PERMISSION_MODES = new Set(['default', 'acceptEdits', 'plan']);
 
-// The four messages that can start, steer or answer for an agent. Everything else on the socket is
-// read-only, and deliberately stays open to a client that sends no Origin header (this repo's
-// suites, the Playwright fixture, curl) exactly as in phase 1.
-const CONTROL_MESSAGE_TYPES = new Set(['agent:launch', 'agent:send', 'agent:permission', 'agent:openTerminal']);
+// The messages that can start, steer or answer for an agent, plus agent:watch, which writes server
+// state that changes who gets interrupted. Everything else on the socket is read-only, and
+// deliberately stays open to a client that sends no Origin header (this repo's suites, the
+// Playwright fixture, curl) exactly as in phase 1.
+const CONTROL_MESSAGE_TYPES = new Set(['agent:launch', 'agent:send', 'agent:permission', 'agent:openTerminal', 'agent:watch']);
 
 async function isDirectory(path: string): Promise<boolean> {
   try { return (await stat(path)).isDirectory(); } catch { return false; }
@@ -96,6 +97,30 @@ export async function startServer(cfg: Config, store: WorldStore, vault: VaultTr
   const onMessage = (msg: ServerMessage) => { for (const c of clients) send(c, msg); };
   store.on('message', onMessage);
 
+  // Per-connection presence, so the policy can tell "nobody is here" from "a tab is open but
+  // behind something else". A client that never reports is assumed unfocused and unable to notify,
+  // which is the conservative reading: it sends the notification somewhere that definitely works.
+  const presenceByClient = new Map<WebSocket, { focused: boolean; canNotify: boolean }>();
+  const watched = new Set<string>();
+  const presence = () => ({
+    clients: clients.size,
+    focused: [...presenceByClient.values()].some((p) => p.focused),
+    canNotify: [...presenceByClient.values()].some((p) => p.canNotify),
+  });
+
+  /**
+   * Sends one event to every client, giving the interrupt line to at most one of them. Two open
+   * tabs must not both raise a notification for the same event, and picking a single recipient
+   * here is the only place that can be guaranteed. The first client in insertion order is chosen,
+   * which is stable for as long as that connection lasts.
+   */
+  const deliver = (event: WorldEvent, interruptText?: string) => {
+    const target = interruptText === undefined ? undefined : [...clients][0];
+    for (const c of clients) {
+      send(c, { type: 'event', event: c === target ? { ...event, interrupt: interruptText } : event });
+    }
+  };
+
   // How the page the server serves, and the Vite dev client through its proxy, learn the secret.
   // POST rather than GET on purpose: a browser omits the Origin header on a same-origin GET, so a
   // GET endpoint could not tell a page apart from a bare local process. A present, allowed Origin
@@ -111,6 +136,7 @@ export async function startServer(cfg: Config, store: WorldStore, vault: VaultTr
 
   app.get('/ws', { websocket: true }, (socket) => {
     clients.add(socket);
+    presenceByClient.set(socket, { focused: false, canNotify: false });
     send(socket, { type: 'snapshot', state: store.snapshot() });
     socket.on('message', async (data) => {
       try {
@@ -122,6 +148,14 @@ export async function startServer(cfg: Config, store: WorldStore, vault: VaultTr
         const msg = parsed as ClientMessage;
         if (CONTROL_MESSAGE_TYPES.has(msg.type) && (parsed as any).token !== controlToken) {
           return send(socket, { type: 'error', message: `${msg.type} requires this server run's control token` });
+        }
+        if (msg.type === 'client:presence') {
+          presenceByClient.set(socket, { focused: !!msg.focused, canNotify: !!msg.canNotify });
+          return;
+        }
+        if (msg.type === 'agent:watch') {
+          if (msg.watch) watched.add(msg.agentId); else watched.delete(msg.agentId);
+          return;
         }
         if (msg.type === 'note:get') {
           const html = await vault.body(msg.id);
@@ -193,7 +227,7 @@ export async function startServer(cfg: Config, store: WorldStore, vault: VaultTr
         send(socket, { type: 'error', message: 'internal error' });
       }
     });
-    socket.on('close', () => clients.delete(socket));
+    socket.on('close', () => { clients.delete(socket); presenceByClient.delete(socket); });
   });
 
   if (cfg.clientDist) {
@@ -215,6 +249,11 @@ export async function startServer(cfg: Config, store: WorldStore, vault: VaultTr
     // resolutions, adapter errors) to every connected client without ws.ts importing the
     // controller's concrete implementation.
     broadcast: onMessage,
+    // Exposed so index.ts's dispatch function can read who is watching and looking without
+    // reaching into the client set itself.
+    presence,
+    watched,
+    deliver,
     close: async () => { store.off('message', onMessage); for (const c of clients) c.close(); await app.close(); },
   };
 }

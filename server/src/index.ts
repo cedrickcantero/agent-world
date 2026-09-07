@@ -12,7 +12,9 @@ import { SocketAdapter } from './control/socketAdapter.js';
 import { CompositeController } from './control/composite.js';
 import { readOwned } from './control/owned.js';
 import type { AgentController } from './control/types.js';
-import type { ServerMessage } from '@agent-world/shared';
+import type { ServerMessage, WorldEvent } from '@agent-world/shared';
+import { InterruptPolicy } from './awareness/policy.js';
+import { notifyMacOS } from './awareness/osascript.js';
 
 // The SDK's own `query` has types specific to it (SDKUserMessage, Options, Query) that
 // SdkAdapter deliberately does not depend on, so it can be tested against a fake with no real
@@ -43,6 +45,10 @@ async function main() {
   // the controller itself, keeping the tracker -> control dependency one way (a plain function,
   // never an import of a controller type).
   let controllerRef: AgentController | undefined;
+  // dispatch itself is built after the server exists (it delivers through server.presence/watched/
+  // deliver), but the tracker that needs to call it is built first, for the same reason the
+  // controller predicates above go through a ref instead of a direct reference.
+  let dispatchRef: (events: WorldEvent[]) => void = () => {};
 
   // Ids owned by a previous run of this server. Their SDK streams are gone (nothing in this
   // process resumed them), so they are marked owned and the SDK adapter can never message them.
@@ -54,6 +60,7 @@ async function main() {
     claudeHome: cfg.claudeHome, liveWindowMs: cfg.liveWindowMs, idleAfterMs: cfg.idleAfterMs, subagentGraceMs: cfg.subagentGraceMs,
     isOwned: (id) => ownedFromDisk.includes(id) || (controllerRef?.ownedIds().includes(id) ?? false),
     canMessage: (id) => controllerRef?.canMessage(id) ?? false,
+    onEvents: (events) => dispatchRef(events),
   });
   pollNow = () => { agents.poll().catch((e) => console.error('poll after launch failed', e)); };
 
@@ -61,7 +68,15 @@ async function main() {
     claudeHome: cfg.claudeHome,
     permissionTimeoutMs: cfg.permissionTimeoutMs,
     queryFn,
-    onPermission: (req) => broadcast({ type: 'agent:permission', agentId: req.agentId, requestId: req.requestId, tool: req.tool, input: req.input, context: req.context }),
+    onPermission: (req) => {
+      broadcast({ type: 'agent:permission', agentId: req.agentId, requestId: req.requestId, tool: req.tool, input: req.input, context: req.context });
+      const agent = agents.agents().find((a) => a.id === req.agentId);
+      if (!agent) return;
+      dispatchRef([{
+        id: req.requestId, kind: 'permission:requested', agentId: agent.id, agentName: agent.name,
+        project: agent.project, owned: agent.owned, at: Date.now(), tool: req.tool, requestId: req.requestId,
+      }]);
+    },
     onPermissionResolved: (agentId, requestId) => broadcast({ type: 'agent:permission:resolved', agentId, requestId }),
     onSessionId: () => pollNow(),
     onError: (message) => broadcast({ type: 'error', message }),
@@ -101,6 +116,19 @@ async function main() {
   const store = new WorldStore(agents, vault, projects);
   const server = await startServer(cfg, store, vault, controller);
   broadcast = server.broadcast;
+
+  const policy = new InterruptPolicy({ osascript: cfg.notify });
+  const dispatch = (events: WorldEvent[]) => {
+    for (const event of events) {
+      const decision = policy.decide(event, server.presence(), server.watched.has(event.agentId));
+      // inApp false means a duplicate, which must not reach the queue a second time.
+      if (!decision.inApp) continue;
+      server.deliver(event, decision.interrupt === 'client' ? decision.text : undefined);
+      if (decision.interrupt === 'osascript') void notifyMacOS(decision.text);
+    }
+  };
+  dispatchRef = dispatch;
+
   console.log(`agent-world server on http://127.0.0.1:${server.port}  vaults: ${vaults.map((v) => v.name).join(', ')}`);
 
   let polling = false;
