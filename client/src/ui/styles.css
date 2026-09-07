@@ -89,15 +89,23 @@ html, body { margin: 0; height: 100%; background: #07080c; color: #cfd3dc; font-
 
 /* Anchored under the top bar's right hand side, where the pill that opens it sits. Above the
    canvas but below the launch modal (z-index 10), so opening the queue never covers a form. */
-.attention-panel { position: fixed; right: 10px; top: 40px; width: 300px; max-height: 50vh; overflow-y: auto; z-index: 5; background: #0d0f16f2; border: 1px solid #1d2230; border-radius: 4px; font-size: 12px; }
-.attention-row { display: flex; gap: 6px; align-items: baseline; padding: 6px 10px; border-bottom: 1px solid #1d2230; cursor: pointer; }
-.attention-row:last-child { border-bottom: none; }
-.attention-row:hover { background: #161a26; }
-.attention-row.read { opacity: 0.5; }
-.attention-row .agent { color: #e6e9f0; }
-.attention-row .what { color: #8a93a8; }
-.attention-row .when { margin-left: auto; color: #565f74; }
-.attention-empty { padding: 10px; color: #8a93a8; }
+.roster-panel { position: fixed; right: 10px; top: 40px; width: 300px; max-height: 50vh; overflow-y: auto; z-index: 5; background: #0d0f16f2; border: 1px solid #1d2230; border-radius: 4px; font-size: 12px; }
+.roster-row { display: flex; gap: 6px; align-items: baseline; padding: 6px 10px; border-bottom: 1px solid #1d2230; cursor: pointer; }
+.roster-row:last-child { border-bottom: none; }
+.roster-row:hover { background: #161a26; }
+.roster-row.read { opacity: 0.5; }
+.roster-row .agent { color: #e6e9f0; }
+.roster-row .what { color: #8a93a8; }
+.roster-row .when { margin-left: auto; color: #565f74; }
+.roster-empty { padding: 10px; color: #8a93a8; }
+/* Full width so it is obviously the panel's own control rather than a row, and focused on open by
+   the slash key so you can type straight away. */
+.roster-filter { width: 100%; box-sizing: border-box; background: #121620; color: #e6e9f0; border: none; border-bottom: 1px solid #1d2230; padding: 6px 10px; font: inherit; }
+.roster-filter:focus { outline: none; border-bottom-color: #2a3040; }
+/* A row for an agent that has left: still clickable to clear its count, but it goes nowhere. */
+.roster-row.dead { opacity: 0.45; }
+.roster-row.dead:hover { background: none; }
+.roster-row.other .when { text-transform: lowercase; }
 #panel { position: absolute; right: 0; top: 36px; bottom: 0; width: 320px; background: #0d0f16f2; border-left: 1px solid #1d2230; font-size: 12px; overflow-y: auto; display: flex; flex-direction: column; }
 #panel[hidden] { display: none; }
 #panel header { display: flex; align-items: baseline; justify-content: space-between; padding: 10px 12px 4px; }

@@ -42,8 +42,8 @@ test('an event raises the attention pill, and clicking its row travels to the ag
   const before = await page.evaluate(() => (window as any).__app.scene.cameras.main.scrollX);
   await expect(page.locator('#panel')).toBeHidden();
   await pill.click();
-  await expect(page.locator('.attention-row')).toHaveCount(1);
-  await page.locator('.attention-row').click();
+  await expect(page.locator('.roster-row')).toHaveCount(1);
+  await page.locator('.roster-row').click();
 
   // The camera went to the agent, and the pill cleared because the row was read.
   await expect.poll(async () => page.evaluate(() => (window as any).__app.scene.cameras.main.scrollX)).not.toBe(before);

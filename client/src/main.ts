@@ -9,7 +9,7 @@ import { Panel } from './ui/panel.js';
 import { LaunchPanel } from './ui/launchPanel.js';
 import { PermissionStore } from './ui/permissions.js';
 import { followLaunch } from './state/followLaunch.js';
-import { AttentionPanel } from './ui/attention.js';
+import { RosterPanel } from './ui/roster.js';
 import { startPresence, reportPresenceOnConnect } from './ui/presence.js';
 import { Chime } from './ui/sound.js';
 
@@ -44,7 +44,7 @@ export function boot() {
     scene.goToAgent(agentId);
     panel.open({ kind: 'agent', id: agentId });
   };
-  const attention = new AttentionPanel(ui, store.events, goToAgent);
+  const roster = new RosterPanel(ui, store.events, () => store.state.agents, goToAgent);
 
   // One Chime for the whole page: a second one would duplicate the AudioContext for no reason,
   // since every event kind shares the same cue.
@@ -61,7 +61,7 @@ export function boot() {
   };
 
   new TopBar(ui, store, (p) => scene.agentLayer?.setProjectFilter(p), () => launchPanel.open(), {
-    onToggleAttention: () => attention.toggle(),
+    onToggleAttention: () => roster.toggle({ needyOnly: true }),
     isMuted: () => chime.muted,
     onToggleMute,
   });
