@@ -10,6 +10,8 @@ import { LaunchPanel } from './ui/launchPanel.js';
 import { PermissionStore } from './ui/permissions.js';
 import { followLaunch } from './state/followLaunch.js';
 import { RosterPanel } from './ui/roster.js';
+import { rankAgents } from './ui/rank.js';
+import { nextNeedy } from './ui/nextNeedy.js';
 import { startPresence, reportPresenceOnConnect } from './ui/presence.js';
 import { Chime } from './ui/sound.js';
 
@@ -37,6 +39,22 @@ export function boot() {
   // this agent". travelTo opens the panel itself once the avatar arrives, so this no longer does.
   const goToAgent = (agentId: string) => { scene.travelTo(agentId); };
   const roster = new RosterPanel(ui, store.events, () => store.state.agents, goToAgent);
+
+  scene.onOpenRoster = () => {
+    roster.toggle();
+    // Focused so you can type immediately, which is the whole point of a key over a click.
+    roster.filter?.focus();
+  };
+  let lastNeedy: string | null = null;
+  scene.onNextNeedy = () => {
+    const needy = rankAgents(store.state.agents, store.events.all(), '').needy
+      .filter((row) => row.agent && !store.events.isRead(row.event.id))
+      .map((row) => row.event.agentId);
+    const next = nextNeedy([...new Set(needy)], lastNeedy);
+    if (!next) return;
+    lastNeedy = next;
+    scene.travelTo(next);
+  };
 
   // One Chime for the whole page: a second one would duplicate the AudioContext for no reason,
   // since every event kind shares the same cue.

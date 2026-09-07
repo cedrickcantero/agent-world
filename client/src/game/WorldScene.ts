@@ -36,6 +36,11 @@ export class WorldScene extends Phaser.Scene {
   private keyE!: Phaser.Input.Keyboard.Key;
   private keyEsc!: Phaser.Input.Keyboard.Key;
   private keySpace!: Phaser.Input.Keyboard.Key;
+  private keySlash!: Phaser.Input.Keyboard.Key;
+  private keyN!: Phaser.Input.Keyboard.Key;
+  /** Set by main.ts, which owns the roster and the event store the scene knows nothing about. */
+  onOpenRoster?: () => void;
+  onNextNeedy?: () => void;
   // True while the camera has been sent somewhere by a minimap click and is no longer following
   // the avatar. Tracked rather than read back off the camera because Phaser exposes no "is
   // following" flag, and calling startFollow again on an already-following camera restarts its lerp
@@ -110,6 +115,10 @@ export class WorldScene extends Phaser.Scene {
     // Registered with capture off like every other key here, so a space typed into a form still
     // reaches the field.
     this.keySpace = this.input.keyboard!.addKey('SPACE', false);
+    // Slash opens the roster, N goes straight to the next agent needing you. Registered with
+    // capture off like every other key here, so both still reach a focused input.
+    this.keySlash = this.input.keyboard!.addKey(Phaser.Input.Keyboard.KeyCodes.FORWARD_SLASH, false);
+    this.keyN = this.input.keyboard!.addKey('N', false);
     this.input.keyboard!.clearCaptures();
     this.input.on('pointerdown', (p: Phaser.Input.Pointer) => {
       // Left button only. Phaser fires pointerdown for every button, so without this a right click
@@ -273,10 +282,14 @@ export class WorldScene extends Phaser.Scene {
     const eJustDown = Phaser.Input.Keyboard.JustDown(this.keyE);
     const escJustDown = Phaser.Input.Keyboard.JustDown(this.keyEsc);
     const spaceJustDown = Phaser.Input.Keyboard.JustDown(this.keySpace);
+    const slashJustDown = Phaser.Input.Keyboard.JustDown(this.keySlash);
+    const nJustDown = Phaser.Input.Keyboard.JustDown(this.keyN);
     if (!isTextEntryFocused()) {
       if (eJustDown) this.openHighlighted();
       if (escJustDown) this.panel?.close();
       if (spaceJustDown) this.followAvatar();
+      if (slashJustDown) this.onOpenRoster?.();
+      if (nJustDown) this.onNextNeedy?.();
     }
 
     // A shelf's note name (and its links) stay visible outside the focus radius when it is the
