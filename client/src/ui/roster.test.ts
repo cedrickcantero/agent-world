@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import type { Agent, WorldEvent } from '@agent-world/shared';
-import { EventStore } from '../state/eventStore.js';
+import { Store } from '../state/store.js';
 import { RosterPanel, describeEvent, agoLabel } from './roster.js';
 
 const agent = (over: Partial<Agent> = {}): Agent => ({
@@ -18,14 +18,18 @@ const event = (over: Partial<WorldEvent> = {}): WorldEvent => ({
 const made: HTMLElement[] = [];
 afterEach(() => { for (const el of made) el.remove(); made.length = 0; });
 
+// A real Store, not a stub: the roster reads its agent list from one and has to re-render on the
+// store's own listener list as well as on the event store's, and only a real Store emits both the
+// way the running app does.
 function harness(agents: Agent[] = []) {
   const root = document.createElement('div');
   document.body.appendChild(root);
   made.push(root);
-  const events = new EventStore();
+  const store = new Store();
+  store.state.agents = [...agents];
   const onTravel = vi.fn();
-  const panel = new RosterPanel(root, events, () => agents, onTravel);
-  return { root, events, onTravel, panel };
+  const panel = new RosterPanel(root, store, onTravel);
+  return { root, store, events: store.events, onTravel, panel };
 }
 
 describe('describeEvent', () => {
@@ -153,5 +157,92 @@ describe('RosterPanel', () => {
       expect(input.value).toBe(value);
     }
     expect(root.querySelectorAll('.roster-row')).toHaveLength(1);
+  });
+  // The roster's rows come from store.state.agents, which changes on the Store's own listener list
+  // and not on the event store's. Wired to only one of the two, an open roster went stale: a row
+  // for an agent that had exited stayed there looking live, and clicking it called travel for a
+  // sprite that no longer existed, so nothing happened at all.
+  it('drops a row while open when its agent leaves the world', () => {
+    const { root, store, panel } = harness([agent({ id: 'a1' }), agent({ id: 'a2', name: 'quiet-one' })]);
+    panel.toggle();
+    expect(root.querySelectorAll('.roster-row')).toHaveLength(2);
+    store.apply({ type: 'agent:remove', id: 'a2' });
+    expect(root.querySelectorAll('.roster-row')).toHaveLength(1);
+    expect(root.textContent).not.toContain('quiet-one');
+  });
+
+  it('shows a row while open for an agent that has just launched', () => {
+    const { root, store, panel } = harness([agent({ id: 'a1' })]);
+    panel.toggle();
+    store.apply({ type: 'agent:upsert', agent: agent({ id: 'a2', name: 'brand-new' }) });
+    expect(root.querySelectorAll('.roster-row')).toHaveLength(2);
+    expect(root.textContent).toContain('brand-new');
+  });
+
+  // The roster is fixed over the top of #panel with a near opaque background, so leaving it up hid
+  // the header, name, status and the top of the transcript of the agent the click just asked for.
+  it('closes itself when a row travels, so it stops covering the panel it opened', () => {
+    const { root, panel } = harness([agent({ id: 'a2' })]);
+    panel.toggle();
+    (root.querySelector('.roster-row.other') as HTMLElement).click();
+    expect(root.querySelector('.roster-panel')).toBeNull();
+    expect(panel.open).toBe(false);
+  });
+
+  // Clearing stuck counts is a batch action: after a reconnect replay there can be several dead
+  // rows, and closing on the first one would make the user reopen the panel for each.
+  it('stays open when a dead row is cleared', () => {
+    const { root, events, panel } = harness([]);
+    events.add(event({ id: 'e-ghost', agentId: 'ghost' }));
+    events.add(event({ id: 'e-ghost2', agentId: 'ghost2' }));
+    panel.toggle();
+    (root.querySelector('.roster-row.dead') as HTMLElement).click();
+    expect(panel.open).toBe(true);
+    expect(root.querySelectorAll('.roster-row.dead')).toHaveLength(1);
+  });
+
+  // `/` opens the panel and focuses the filter, at which point isTextEntryFocused() is true and the
+  // scene suppresses every world key, Escape included. Without a handler of its own the panel could
+  // only be dismissed by clicking the canvas, which also walks the avatar somewhere unintended.
+  it('closes on Escape while the filter has focus', () => {
+    const { root, panel } = harness([agent({ id: 'a1' })]);
+    panel.toggle();
+    panel.filter?.focus();
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(root.querySelector('.roster-panel')).toBeNull();
+  });
+
+  it('stops listening for Escape once closed, so a later one cannot reach it', () => {
+    const { root, panel } = harness([agent({ id: 'a1' })]);
+    panel.toggle();
+    panel.close();
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    panel.toggle();
+    expect(root.querySelector('.roster-panel')).not.toBeNull();
+  });
+
+  // Now that the panel listens to the Store too, agent:tail fires at it on every streamed line of
+  // every transcript. Rewriting the rows for that would pull the row under the pointer out from
+  // under it while the user is reaching for it.
+  it('leaves the rows alone when a store event changes nothing it shows', () => {
+    const { root, store, panel } = harness([agent({ id: 'a1' })]);
+    panel.toggle();
+    const row = root.querySelector('.roster-row');
+    store.apply({ type: 'agent:tail', id: 'a1', lines: [] });
+    expect(root.querySelector('.roster-row')).toBe(row);
+  });
+
+  // Reading an event is what the pill, the character marker and the minimap dot already key off.
+  // The roster used to disagree with all three: the row stayed pinned, still saying the agent was
+  // waiting for you, and the same agent was held out of the lower section as well.
+  it('demotes an agent out of the pinned section once its event is read', () => {
+    const { root, events, panel } = harness([agent({ id: 'a1', project: 'demo' })]);
+    events.add(event({ id: 'e1', agentId: 'a1' }));
+    panel.toggle();
+    expect(root.querySelectorAll('.roster-row.needy')).toHaveLength(1);
+    events.markRead('e1');
+    expect(root.querySelectorAll('.roster-row.needy')).toHaveLength(0);
+    const row = root.querySelector('.roster-row.other') as HTMLElement;
+    expect(row.textContent).toContain('demo');
   });
 });

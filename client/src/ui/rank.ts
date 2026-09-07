@@ -31,19 +31,33 @@ function matches(query: string, ...fields: (string | undefined)[]): boolean {
  *
  * `events` arrives in the order EventStore holds it, newest first, and that order is preserved
  * rather than re-sorted here: the queue reads top down and the thing that just happened is the one
- * you are most likely to act on. An agent named by any event is kept out of `others` entirely, so
- * no agent can appear twice.
+ * you are most likely to act on. An agent named by any UNREAD event is kept out of `others`
+ * entirely, so no agent can appear twice.
+ *
+ * `isRead` is the whole reason this function is not simply "every held event". The pill, the
+ * character marker and the minimap dot have always keyed off unread state (EventStore.unreadFor),
+ * and a roster that pinned read events too drifted away from all three: an agent you had already
+ * dealt with stayed at the top saying it was waiting for you, AND was held out of `others`, so it
+ * never showed its real project and status again. Over the fifty events EventStore holds, the top
+ * section became a permanent log above the live agents. The promise is "an agent you have dealt
+ * with does not disappear, it stops being PINNED", and demoting it into `others` is what keeps it.
+ * Do not simplify this back to reading `events` directly.
  */
 export function rankAgents(
   agents: readonly Agent[],
   events: readonly WorldEvent[],
   query: string,
+  isRead: (eventId: string) => boolean,
 ): Roster {
   const byId = new Map(agents.map((a) => [a.id, a]));
-  const needyIds = new Set(events.map((e) => e.agentId));
+  // Deliberately required rather than defaulted to "nothing is read": a caller that forgot to pass
+  // it would silently get the stale-log behaviour above back, and the type checker catching that at
+  // every call site is worth more than the convenience.
+  const unread = events.filter((e) => !isRead(e.id));
+  const needyIds = new Set(unread.map((e) => e.agentId));
 
   const needy: NeedyRow[] = [];
-  for (const event of events) {
+  for (const event of unread) {
     const agent = byId.get(event.agentId);
     // A live row is matched on its agent, which knows the cwd; a dead one can only be matched on
     // what the event itself carries.

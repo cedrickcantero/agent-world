@@ -93,7 +93,6 @@ html, body { margin: 0; height: 100%; background: #07080c; color: #cfd3dc; font-
 .roster-row { display: flex; gap: 6px; align-items: baseline; padding: 6px 10px; border-bottom: 1px solid #1d2230; cursor: pointer; }
 .roster-row:last-child { border-bottom: none; }
 .roster-row:hover { background: #161a26; }
-.roster-row.read { opacity: 0.5; }
 .roster-row .agent { color: #e6e9f0; }
 .roster-row .what { color: #8a93a8; }
 .roster-row .when { margin-left: auto; color: #565f74; }

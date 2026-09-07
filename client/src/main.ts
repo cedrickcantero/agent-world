@@ -38,7 +38,9 @@ export function boot() {
   // Shared by the roster's row click and a browser notification's onclick: both mean "take me to
   // this agent". travelTo opens the panel itself once the avatar arrives, so this no longer does.
   const goToAgent = (agentId: string) => { scene.travelTo(agentId); };
-  const roster = new RosterPanel(ui, store.events, () => store.state.agents, goToAgent);
+  // Given the whole Store, not just its events: the roster's rows come from store.state.agents and
+  // their pinning from store.events, and it has to re-render on a change to either.
+  const roster = new RosterPanel(ui, store, goToAgent);
 
   scene.onOpenRoster = () => {
     roster.toggle();
@@ -47,8 +49,10 @@ export function boot() {
   };
   let lastNeedy: string | null = null;
   scene.onNextNeedy = () => {
-    const needy = rankAgents(store.state.agents, store.events.all(), '').needy
-      .filter((row) => row.agent && !store.events.isRead(row.event.id))
+    // rankAgents already drops read events, so the only thing left to filter out here is a row
+    // whose agent has left the world: there is nowhere to walk to.
+    const needy = rankAgents(store.state.agents, store.events.all(), '', (id) => store.events.isRead(id)).needy
+      .filter((row) => row.agent)
       .map((row) => row.event.agentId);
     const next = nextNeedy([...new Set(needy)], lastNeedy);
     if (!next) return;

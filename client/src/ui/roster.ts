@@ -1,5 +1,5 @@
 import type { Agent, WorldEvent } from '@agent-world/shared';
-import type { EventStore } from '../state/eventStore.js';
+import type { Store } from '../state/store.js';
 import { rankAgents } from './rank.js';
 import { esc } from './format.js';
 
@@ -40,17 +40,35 @@ export class RosterPanel {
   // The rows live in a div of their own, separate from the filter input above them. render() only
   // ever touches this element's innerHTML, so the input above it is never torn down and rebuilt.
   private list: HTMLDivElement | null = null;
-  private off: (() => void) | null = null;
+  // Both subscriptions, dropped together on close. There have to be two, and forgetting the second
+  // one is the bug this comment exists to prevent: the agent list comes from Store.state.agents,
+  // which changes through Store's own listeners (snapshot, agent:upsert, agent:remove), while the
+  // rows' unread state comes from EventStore's separate list. A roster wired only to EventStore
+  // kept rendering rows for agents that had already exited (clicking one found no sprite and did
+  // nothing at all, which reads as a dead UI) and never showed an agent that had just launched.
+  // TopBar holds the same pair for the same reason.
+  private offs: Array<() => void> = [];
   private query = '';
   private needyOnly = false;
+  // The last row markup written, so an unchanged render is skipped. It matters now that this panel
+  // listens to the Store as well: agent:tail fires on every streamed line of every transcript, and
+  // rewriting the list's innerHTML on each of those would drop the row under the pointer out from
+  // under it mid-hover for rows that had not changed at all. Same guard, same reason, as TopBar's.
+  private lastHtml = '';
+  // On document rather than on the panel, so it fires while the filter input has focus. That is the
+  // normal state: `/` opens the panel and focuses the filter, at which point isTextEntryFocused()
+  // is true and WorldScene.update deliberately suppresses every world key including Escape. Without
+  // this handler the panel had no keyboard dismissal at all, and no close button either.
+  private onKeydown = (ev: KeyboardEvent) => { if (ev.key === 'Escape' && this.el) this.close(); };
 
   constructor(
     private root: HTMLElement,
-    private events: EventStore,
-    private getAgents: () => readonly Agent[],
+    private store: Store,
     private onTravel: (agentId: string) => void,
     private now: () => number = Date.now,
   ) {}
+
+  private get events() { return this.store.events; }
 
   get open(): boolean { return this.el !== null; }
   get filter(): HTMLInputElement | null { return this.el?.querySelector('.roster-filter') ?? null; }
@@ -62,12 +80,14 @@ export class RosterPanel {
   }
 
   close(): void {
-    this.off?.();
-    this.off = null;
+    for (const off of this.offs) off();
+    this.offs = [];
+    document.removeEventListener('keydown', this.onKeydown);
     this.el?.remove();
     this.el = null;
     this.list = null;
     this.query = '';
+    this.lastHtml = '';
   }
 
   private openPanel(): void {
@@ -87,9 +107,12 @@ export class RosterPanel {
     this.list.className = 'roster-list';
     this.el.appendChild(this.list);
     this.root.appendChild(this.el);
-    // Re-rendered on every store change while open, so a row arriving behind an open panel shows
-    // up rather than waiting for the next open.
-    this.off = this.events.on(() => this.render());
+    // Re-rendered on every change to either store while open, so a row arriving behind an open
+    // panel shows up, and a row for an agent that has just exited goes away, rather than either
+    // waiting for the next open. See the `offs` field for why both are needed.
+    this.offs.push(this.events.on(() => this.render()));
+    this.offs.push(this.store.on(() => this.render()));
+    document.addEventListener('keydown', this.onKeydown);
     this.el.addEventListener('input', (ev) => {
       const target = ev.target as HTMLInputElement;
       if (!target.classList.contains('roster-filter')) return;
@@ -108,14 +131,22 @@ export class RosterPanel {
     // event is genuinely unread, and travel is otherwise the only thing that reads one, so a dead
     // row would leave the count stuck above zero forever.
     if (eventId) this.events.markRead(eventId);
+    // A dead row deliberately leaves the panel open: clearing stuck counts is a batch action, and
+    // after a reconnect replay there can be several to clear in a row.
     if (row.classList.contains('dead')) return;
     const agentId = row.dataset.agentId;
-    if (agentId) this.onTravel(agentId);
+    if (!agentId) return;
+    this.onTravel(agentId);
+    // Travelling opens that agent's panel on arrival, and this panel is fixed over the top of it
+    // (right: 10px, z-index 5, against #panel's right: 0 with no z-index at all), so leaving it up
+    // would hide the header, status and the top of the transcript of the very thing the click asked
+    // for. Getting out of the way is part of acting on a row.
+    this.close();
   }
 
   private render(): void {
     if (!this.el || !this.list) return;
-    const roster = rankAgents(this.getAgents(), this.events.all(), this.query);
+    const roster = rankAgents(this.store.state.agents, this.events.all(), this.query, (id) => this.events.isRead(id));
     const others = this.needyOnly ? [] : roster.others;
     const now = this.now();
 
@@ -127,11 +158,15 @@ export class RosterPanel {
     // Only the rows go through innerHTML here. The filter input lives outside this element (see
     // openPanel), so a render never destroys it, and there is nothing left to save or restore a
     // caret position for.
+    if (body === this.lastHtml) return;
     this.list.innerHTML = body;
+    this.lastHtml = body;
   }
 
   private needyRow(e: WorldEvent, live: boolean, now: number): string {
-    const classes = ['roster-row', 'needy', live ? '' : 'dead', this.events.isRead(e.id) ? 'read' : ''];
+    // No `read` class here any more: rankAgents only returns unread events, so a row that has been
+    // read is gone from this section rather than sitting in it greyed out (see rank.ts).
+    const classes = ['roster-row', 'needy', live ? '' : 'dead'];
     return `
       <div class="${classes.filter(Boolean).join(' ')}" data-event-id="${esc(e.id)}" data-agent-id="${esc(e.agentId)}">
         <span class="agent">${esc(e.agentName)}</span>
