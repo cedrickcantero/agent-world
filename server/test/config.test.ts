@@ -73,3 +73,19 @@ describe('loadConfig SOCKET_HALF_CLOSE_MS', () => {
     expect(loadConfig({ SOCKET_HALF_CLOSE_MS: 'soon' } as NodeJS.ProcessEnv).socketHalfCloseMs).toBe(150);
   });
 });
+
+describe('NOTIFY', () => {
+  it('defaults to on', () => {
+    expect(loadConfig({}).notify).toBe(true);
+  });
+
+  it('is switched off by NOTIFY=0', () => {
+    expect(loadConfig({ NOTIFY: '0' }).notify).toBe(false);
+  });
+
+  // A server that puts things on your desktop has to be switchable off without editing code, and
+  // anything other than an explicit 0 means on, so a typo fails safe toward the documented default.
+  it('treats any other value as on', () => {
+    expect(loadConfig({ NOTIFY: 'yes' }).notify).toBe(true);
+  });
+});

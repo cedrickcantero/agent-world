@@ -27,6 +27,8 @@ export interface Config {
   devClientPort: number;
   /** An unanswered agent permission request is denied after this many ms. */
   permissionTimeoutMs: number;
+  /** Whether to send macOS desktop notifications on world events. */
+  notify: boolean;
   /** How long the socket adapter waits between writing a message frame into an external session's
    *  inbox and half closing the connection. macOS can lose a write made right before the close,
    *  and this wait is the mitigation, so it is settable without editing code. */
@@ -94,6 +96,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     subagentGraceMs: num(env.SUBAGENT_GRACE, 60000),
     devClientPort: num(env.DEV_CLIENT_PORT, DEV_CLIENT_PORT),
     permissionTimeoutMs: num(env.PERMISSION_TIMEOUT, 600000),
+    notify: env.NOTIFY !== '0',
     socketHalfCloseMs: num(env.SOCKET_HALF_CLOSE_MS, 150),
     // Served only when production mode was actually asked for, and only if the build is there.
     clientDist: mode === 'production' && existsSync(join(dist, 'index.html')) ? dist : undefined,

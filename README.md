@@ -256,6 +256,7 @@ under different roots apart.
 | AGENT_WORLD_ENV | development | `production` serves the built client from `client/dist` and drops the dev origin; anything else is development |
 | DEV_CLIENT_PORT | 5173 | Vite dev server port; its origin is accepted by the websocket check in development |
 | PERMISSION_TIMEOUT | 600000 | ms an agent's tool-approval request waits before it is denied automatically |
+| NOTIFY | 1 | set to 0 to disable the macOS notification sink; every in-app channel is unaffected |
 | SOCKET_HALF_CLOSE_MS | 150 | ms between writing a message frame into an external session's inbox socket and half closing the connection; raise it if messages are intermittently lost |
 
 ## Security

@@ -1,4 +1,4 @@
-import type { Agent, Cubicle, Desk, Note, NoteLink, PermissionContext, TailLine, Vault, WorldState } from './types.js';
+import type { Agent, Cubicle, Desk, Note, NoteLink, PermissionContext, TailLine, Vault, WorldState, WorldEvent } from './types.js';
 
 export type ServerMessage =
   | { type: 'snapshot'; state: WorldState }
@@ -16,6 +16,10 @@ export type ServerMessage =
   | { type: 'error'; message: string }
   | { type: 'agent:permission'; agentId: string; requestId: string; tool: string; input: unknown; context?: PermissionContext }
   | { type: 'agent:permission:resolved'; agentId: string; requestId: string }
+  // Every connected client receives every event, whatever the interrupt policy decided: the queue
+  // and the character marker are a record, not an interrupt, and a record with holes is worse than
+  // none. The policy governs only whether a DESKTOP notification also fires.
+  | { type: 'event'; event: WorldEvent }
   | { type: 'agent:launched'; agentId: string }
   // The outcome of one agent:send, sent only to the client that asked for it. `ok` means the
   // server handed the text to the agent (pushed onto its SDK queue, or written to its inbox
@@ -35,4 +39,9 @@ export type ClientMessage =
   | ({ type: 'agent:launch'; cwd: string; prompt: string; model: string; permissionMode: 'default' | 'acceptEdits' | 'plan' } & ControlToken)
   | ({ type: 'agent:send'; agentId: string; text: string } & ControlToken)
   | ({ type: 'agent:permission'; agentId: string; requestId: string; decision: 'allow' | 'deny' } & ControlToken)
-  | ({ type: 'agent:openTerminal'; agentId: string } & ControlToken);
+  | ({ type: 'agent:openTerminal'; agentId: string } & ControlToken)
+  // Not token gated on purpose. This is the client describing itself, not an action on an agent,
+  // and the read-only half of this socket has never required the token.
+  | { type: 'client:presence'; focused: boolean; canNotify: boolean }
+  // Token gated like the other four: it writes server state that changes who gets interrupted.
+  | ({ type: 'agent:watch'; agentId: string; watch: boolean } & ControlToken);

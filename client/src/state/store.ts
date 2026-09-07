@@ -75,6 +75,8 @@ export class Store {
         this.emit({ type: 'agent:permission:resolved', agentId: msg.agentId, requestId: msg.requestId });
         break;
       case 'agent:launched': this.emit({ type: 'agent:launched', agentId: msg.agentId }); break;
+      // Task 6 wires up world event handling.
+      case 'event': break;
       // Forwarded, not stored: whether a send got through belongs to the box the user typed into,
       // which is the panel's business and never part of WorldState.
       case 'agent:send:result':
