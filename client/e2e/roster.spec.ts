@@ -38,6 +38,22 @@ test('slash opens the roster with the filter focused, and a row walks you there'
     return Math.round(Math.hypot(p.x - before.x, p.y - before.y));
   }, { timeout: 5000 }).toBeGreaterThan(20);
   await expect(page.locator('#panel h4')).toContainText('fixture-agent');
+  // The panel has to be SEEN, not merely present. The roster is fixed over the top of it with a
+  // near opaque background and a z-index the panel does not have, so an assertion on the panel's
+  // text alone passed while the user was looking at the roster covering it.
+  await expect(page.locator('.roster-panel')).toHaveCount(0);
+  await expect(page.locator('#panel')).toBeVisible();
+});
+
+// The roster opens with its filter focused, which is exactly the state in which the scene
+// suppresses every world key. Escape has to come from the panel itself, and only a real browser
+// can prove the two do not fight.
+test('escape closes the roster while the filter has focus', async ({ page }) => {
+  await ready(page);
+  await tap(page, '/');
+  await expect(page.locator('.roster-filter')).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.roster-panel')).toHaveCount(0);
 });
 
 test('the filter narrows the roster', async ({ page }) => {
@@ -63,6 +79,10 @@ test('N travels to an agent needing you without going through the roster, and op
     return Math.round(Math.hypot(p.x - before.x, p.y - before.y));
   }, { timeout: 5000 }).toBeGreaterThan(20);
   await expect(page.locator('#panel h4')).toContainText('fixture-agent');
+  // Arriving reads that agent's events, so the pill goes out. Without it N walked you through the
+  // whole backlog and left every count exactly where it was, and a second press went back to the
+  // same agent.
+  await expect(page.locator('[data-attention]')).toHaveCount(0);
 });
 
 // The world holds still while you type. This is the live check that the two new keys obey the same
