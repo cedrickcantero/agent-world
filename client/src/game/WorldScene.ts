@@ -349,16 +349,25 @@ export class WorldScene extends Phaser.Scene {
    * tiles and crossing it honestly takes over thirty seconds, which is the reason the old version
    * moved the camera only.
    */
-  travelTo(agentId: string): void {
-    const sprite = this.agentLayer.sprites.get(agentId);
+  travelTo(agentId: string, onArrive?: () => void): void {
+    const agent = this.store.agent(agentId);
     // A stale row in the roster, or a notification clicked after the session ended, is a normal
     // race rather than a bug.
-    if (!sprite) return;
-    const target = { x: sprite.sprite.x, y: sprite.sprite.y };
+    if (!agent) return;
+    // The agent's SETTLED position from the store, deliberately not sprite.sprite.x/y. An
+    // AgentSprite spawns at the map edge and tweens to its desk, and re-tweens on every position
+    // change, so the sprite's live x/y during that tween is the doorway it is walking in through.
+    // Routing to that put the avatar nowhere near where the agent came to rest, which breaks the
+    // one promise travel makes: that you land inside INTERACT_RADIUS and E works on arrival.
+    const target = { x: agent.position.x, y: agent.position.y };
     const arrive = () => {
       // Checked again on arrival, not only on departure: a session can end during the trip, and
       // opening a panel for an agent that is gone renders an empty box.
-      if (this.agentLayer.sprites.has(agentId)) this.panel?.open({ kind: 'agent', id: agentId });
+      if (!this.agentLayer.sprites.has(agentId)) return;
+      this.panel?.open({ kind: 'agent', id: agentId });
+      // Only once the panel is actually up: this is how N marks the agent's events read (main.ts),
+      // and nothing has been read if the agent left before you got there.
+      onArrive?.();
     };
     const blocked = pathfindingBlockedTiles(this.store.state.map, this.store.state.cubicles, this.store.state.notes);
     const plan = travelPlan(tileForWorldPoint(this.avatarRef.position.x, this.avatarRef.position.y), tileForWorldPoint(target.x, target.y), blocked);
