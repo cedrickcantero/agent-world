@@ -14,6 +14,7 @@ import { readOwned } from './control/owned.js';
 import type { AgentController } from './control/types.js';
 import type { ServerMessage, WorldEvent } from '@agent-world/shared';
 import { InterruptPolicy } from './awareness/policy.js';
+import { makeDispatch } from './awareness/dispatch.js';
 import { notifyMacOS } from './awareness/osascript.js';
 
 // The SDK's own `query` has types specific to it (SDKUserMessage, Options, Query) that
@@ -118,16 +119,15 @@ async function main() {
   broadcast = server.broadcast;
 
   const policy = new InterruptPolicy({ osascript: cfg.notify });
-  const dispatch = (events: WorldEvent[]) => {
-    for (const event of events) {
-      const decision = policy.decide(event, server.presence(), server.isWatched(event.agentId));
-      // inApp false means a duplicate, which must not reach the queue a second time.
-      if (!decision.inApp) continue;
-      server.deliver(event, decision.interrupt === 'client' ? decision.text : undefined);
-      if (decision.interrupt === 'osascript') void notifyMacOS(decision.text);
-    }
-  };
-  dispatchRef = dispatch;
+  // The whole rule is in makeDispatch, in its own module, so a test can drive this exact seam
+  // against a real server socket instead of a copy of it living in main().
+  dispatchRef = makeDispatch({
+    policy,
+    presence: server.presence,
+    isWatched: server.isWatched,
+    deliver: server.deliver,
+    notifyDesktop: (text) => { void notifyMacOS(text); },
+  });
 
   console.log(`agent-world server on http://127.0.0.1:${server.port}  vaults: ${vaults.map((v) => v.name).join(', ')}`);
 

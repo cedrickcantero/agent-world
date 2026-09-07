@@ -11,14 +11,33 @@ export interface Presence {
 }
 
 export interface Decision {
-  /** Whether to broadcast this event to clients for the queue, the marker and the sound. False
-   *  only for a duplicate, which must not appear in the queue twice. */
+  /** Whether to broadcast this event to clients for the queue and the marker. False only for a
+   *  duplicate, which must not appear in the queue twice. */
   inApp: boolean;
+  /**
+   * Whether the clients should play the attention cue for this event.
+   *
+   * Separate from inApp because the queue and the cue answer different questions. Every event the
+   * clients have not already seen belongs in the queue, whoever it is about; the cue is noise, so
+   * it follows the same scoping and rate limiting as the desktop interrupt. Without this flag the
+   * client had no way to tell the two apart and chimed on every broadcast, which meant an external
+   * session running in your own terminal chimed at the end of every turn.
+   */
+  sound: boolean;
   /** Which desktop channel, if any, should interrupt the person. */
   interrupt: 'none' | 'osascript' | 'client';
   /** The one line a notification shows. */
   text: string;
 }
+
+/**
+ * How many event ids de-duplication remembers. The set only exists to stop a re-sent pending
+ * permission prompt from notifying twice across a reconnect, which is a question about the last
+ * few minutes, not about the whole life of the process. Unbounded it grew for as long as the
+ * server ran. Evicting the oldest is safe because every other event id embeds its own timestamp
+ * and can therefore never recur.
+ */
+const SEEN_MAX = 500;
 
 export interface InterruptPolicyOptions {
   now?: () => number;
@@ -52,7 +71,11 @@ export class InterruptPolicy {
   private readonly osascriptEnabled: boolean;
   private readonly seen = new Set<string>();
   private readonly lastByAgent = new Map<string, number>();
+  // The cue's own per-agent clock. See decide() for why this is not the same map as lastByAgent.
+  private readonly lastSoundByAgent = new Map<string, number>();
   private recent: number[] = [];
+  // Whether the burst currently in the window has already had its one summary notification.
+  private summarised = false;
 
   constructor(opts: InterruptPolicyOptions = {}) {
     this.now = opts.now ?? Date.now;
@@ -62,32 +85,84 @@ export class InterruptPolicy {
     this.osascriptEnabled = opts.osascript ?? true;
   }
 
+  /**
+   * The rule order below is load bearing and has been wrong twice. Read it as a funnel, and do not
+   * reorder it to tidy it up:
+   *
+   *   1. duplicate      -> nothing at all, not even the queue
+   *   2. not yours      -> queue and marker only, never a sound and never an interrupt
+   *   3. cue rate limit -> decides `sound`, and nothing else
+   *   4. focused        -> no desktop interrupt; you are already looking at the map
+   *   5. per-agent gap  -> at most one desktop interrupt per agent per perAgentMs
+   *   6. coalescing     -> a burst becomes ONE summary, not a burst plus summaries
+   *   7. channel        -> a connected tab that can notify beats osascript
+   */
   decide(event: WorldEvent, presence: Presence, watched: boolean): Decision {
     const text = WORDING[event.kind](event.agentName);
     // A duplicate is not news on any channel. Pending permission prompts are re-sent on every
     // reconnect, so without this a page refresh would re-notify for everything outstanding.
-    if (this.seen.has(event.id)) return { inApp: false, interrupt: 'none', text };
-    this.seen.add(event.id);
+    if (this.seen.has(event.id)) return { inApp: false, sound: false, interrupt: 'none', text };
+    this.remember(event.id);
 
-    const quiet: Decision = { inApp: true, interrupt: 'none', text };
-    if (!event.owned && !watched) return quiet;
+    // Not launched here and not watched: it goes in the queue and marks the character, because the
+    // record must be complete, but it makes no noise of any kind.
+    if (!event.owned && !watched) return { inApp: true, sound: false, interrupt: 'none', text };
+
+    const now = this.now();
+
+    // The cue obeys a per-agent rate limit of the same length as the desktop one, because a burst
+    // of agents finishing at once would otherwise be a burst of chimes.
+    //
+    // It is a SEPARATE clock from lastByAgent on purpose. lastByAgent is only ever reached after
+    // the focus check below, so it deliberately records nothing while you are watching the map;
+    // folding the two together would start stamping it for interrupts that never happened, and the
+    // first real interrupt after you tabbed away would be silently swallowed.
+    const lastSound = this.lastSoundByAgent.get(event.agentId);
+    const sound = lastSound === undefined || now - lastSound > this.perAgentMs;
+    if (sound) this.lastSoundByAgent.set(event.agentId, now);
+
+    const quiet: Decision = { inApp: true, sound, interrupt: 'none', text };
     // Someone is looking at the map. The queue, the marker and the sound carry it from here.
     if (presence.clients > 0 && presence.focused) return quiet;
 
-    const now = this.now();
     const last = this.lastByAgent.get(event.agentId);
     if (last !== undefined && now - last <= this.perAgentMs) return quiet;
     this.lastByAgent.set(event.agentId, now);
 
     this.recent = this.recent.filter((t) => now - t < this.coalesceWindowMs);
     this.recent.push(now);
-    const line = this.recent.length > this.coalesceThreshold ? `${this.recent.length} agents need you` : text;
+    let line = text;
+    if (this.recent.length > this.coalesceThreshold) {
+      // The point of coalescing is ONE notification instead of several. Adding a summary on top of
+      // the individual ones (which is what happened while this only rewrote the text) makes a busy
+      // moment noisier than no coalescing at all: five agents produced five notifications, the last
+      // two of them summaries. So the first crossing of the threshold emits the summary and every
+      // further event in the same burst is silent on the desktop. It is still in the queue, with
+      // full detail, which is what makes suppressing it safe.
+      if (this.summarised) return quiet;
+      this.summarised = true;
+      line = `${this.recent.length} agents need you`;
+    } else {
+      // Back under the threshold, so the burst is over as far as the desktop is concerned and the
+      // next one gets a summary of its own. Reset here rather than only when the window empties: a
+      // steady trickle keeps `recent` non-empty forever and would otherwise stay muted for good.
+      this.summarised = false;
+    }
 
     // A connected background tab can deep link back to the agent, which osascript cannot, so it is
     // preferred whenever it is actually able to raise a notification.
     const viaClient = presence.clients > 0 && presence.canNotify;
-    if (viaClient) return { inApp: true, interrupt: 'client', text: line };
-    if (this.osascriptEnabled) return { inApp: true, interrupt: 'osascript', text: line };
-    return { inApp: true, interrupt: 'none', text: line };
+    if (viaClient) return { inApp: true, sound, interrupt: 'client', text: line };
+    if (this.osascriptEnabled) return { inApp: true, sound, interrupt: 'osascript', text: line };
+    return { inApp: true, sound, interrupt: 'none', text: line };
+  }
+
+  /** Records an id as seen, dropping the oldest once the set is full. A Set iterates in insertion
+   *  order, so the first key it yields is the oldest id it holds. */
+  private remember(id: string): void {
+    this.seen.add(id);
+    if (this.seen.size <= SEEN_MAX) return;
+    const oldest = this.seen.values().next().value;
+    if (oldest !== undefined) this.seen.delete(oldest);
   }
 }

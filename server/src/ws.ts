@@ -7,7 +7,12 @@ import { stat, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { WebSocket } from 'ws';
-import type { ClientMessage, ServerMessage, WorldEvent } from '@agent-world/shared';
+// CONTROL_MESSAGE_TYPES is imported, never redeclared here: the client attaches the token from
+// the same list (client/src/net/controlToken.ts), and a local copy on either side is exactly how
+// agent:watch once ended up gated by the server and never signed by the client. Everything not in
+// that set is read-only, and deliberately stays open to a client that sends no Origin header
+// (this repo's suites, the Playwright fixture, curl) exactly as in phase 1.
+import { CONTROL_MESSAGE_TYPES, type ClientMessage, type ServerMessage, type WorldEvent } from '@agent-world/shared';
 import { allowedOrigins, isLoopbackHost, type Config } from './config.js';
 import type { WorldStore } from './world.js';
 import type { VaultTracker } from './vault/vaultTracker.js';
@@ -23,12 +28,6 @@ function reasonFor(e: unknown): string {
 }
 
 const ALLOWED_PERMISSION_MODES = new Set(['default', 'acceptEdits', 'plan']);
-
-// The messages that can start, steer or answer for an agent, plus agent:watch, which writes server
-// state that changes who gets interrupted. Everything else on the socket is read-only, and
-// deliberately stays open to a client that sends no Origin header (this repo's suites, the
-// Playwright fixture, curl) exactly as in phase 1.
-const CONTROL_MESSAGE_TYPES = new Set(['agent:launch', 'agent:send', 'agent:permission', 'agent:openTerminal', 'agent:watch']);
 
 async function isDirectory(path: string): Promise<boolean> {
   try { return (await stat(path)).isDirectory(); } catch { return false; }
@@ -97,9 +96,9 @@ export async function startServer(cfg: Config, store: WorldStore, vault: VaultTr
   const app = Fastify({ logger: false });
   await app.register(websocket);
 
-  // One secret per server run, never persisted. It gates the four control messages so that merely
-  // being able to open a socket to the port is no longer enough to run code as this user. See the
-  // README's security section for what this does and does not protect against.
+  // One secret per server run, never persisted. It gates every message in CONTROL_MESSAGE_TYPES so
+  // that merely being able to open a socket to the port is no longer enough to run code as this
+  // user. See the README's security section for what this does and does not protect against.
   const controlToken = randomUUID();
 
   // In production mode the Vite dev server is not the client, so its origin is not named here.
@@ -143,17 +142,33 @@ export async function startServer(cfg: Config, store: WorldStore, vault: VaultTr
   /** Whether any still-connected client has asked to be interrupted about this agent. */
   const isWatched = (agentId: string) => [...watchedByClient.values()].some((s) => s.has(agentId));
 
+  // The events delivered since this server started, newest last, capped. It exists so a page that
+  // refreshes or reconnects does not silently lose its whole attention queue: the queue lives only
+  // in the page, nothing persists it, and the policy's `seen` set means re-deriving the same events
+  // would be suppressed as duplicates rather than replayed. Matches the client's own EVENT_MAX, so
+  // a replay can never be longer than the list it is refilling.
+  const RECENT_EVENT_MAX = 50;
+  const recentEvents: WorldEvent[] = [];
+
   /**
    * Sends one event to every client, giving the interrupt line to at most one of them. Two open
    * tabs must not both raise a notification for the same event, and picking a single recipient
    * here is the only place that can be guaranteed. Which one is pickNotifier's decision: it has to
    * be a client that can actually display the thing.
+   *
+   * `sound` goes to every client instead, because the cue is an in-app channel and every open tab
+   * plays it. Both flags come from the interrupt policy; this function only routes them.
    */
-  const deliver = (event: WorldEvent, interruptText?: string) => {
-    const target = interruptText === undefined ? undefined : pickNotifier(clients, presenceByClient);
+  const deliver = (event: WorldEvent, opts: { interrupt?: string; sound?: boolean } = {}) => {
+    const target = opts.interrupt === undefined ? undefined : pickNotifier(clients, presenceByClient);
+    const base = opts.sound ? { ...event, sound: true } : event;
     for (const c of clients) {
-      send(c, { type: 'event', event: c === target ? { ...event, interrupt: interruptText } : event });
+      send(c, { type: 'event', event: c === target ? { ...base, interrupt: opts.interrupt } : base });
     }
+    // Stored WITHOUT interrupt or sound: a replay must never re-notify or re-chime for something
+    // that already happened, and those two flags are the only thing that would make it.
+    recentEvents.push(event);
+    if (recentEvents.length > RECENT_EVENT_MAX) recentEvents.splice(0, recentEvents.length - RECENT_EVENT_MAX);
   };
 
   // How the page the server serves, and the Vite dev client through its proxy, learn the secret.
@@ -173,6 +188,13 @@ export async function startServer(cfg: Config, store: WorldStore, vault: VaultTr
     clients.add(socket);
     presenceByClient.set(socket, { focused: false, canNotify: false });
     send(socket, { type: 'snapshot', state: store.snapshot() });
+    // Rebuild this page's attention queue after a refresh or a reconnect. Oldest first, because
+    // the client's EventStore unshifts, so replaying in order leaves it newest-first as usual.
+    //
+    // Bounded and deliberately dumb. Read state is not restored (it never left the page), so an
+    // event you had already dealt with comes back unread; that is the accepted cost. Losing the
+    // event altogether, which is what happened before, is not.
+    for (const event of recentEvents) send(socket, { type: 'event', event });
     socket.on('message', async (data) => {
       try {
         let parsed: unknown;

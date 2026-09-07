@@ -37,6 +37,12 @@ export interface WorldEvent {
    *  one client, when the interrupt policy chose the client channel. Absent everywhere else, which
    *  is what stops two open tabs from both notifying about the same event. */
   interrupt?: string;
+  /** Whether the client should play its attention cue for this event. Set by the server on the copy
+   *  sent to EVERY client (unlike `interrupt`), because the cue is an in-app channel: it plays in
+   *  all three presence states. Absent means silent, which is the case for an event about an agent
+   *  this server neither launched nor was asked to watch, and for one the policy rate limited. The
+   *  client cannot work this out for itself, which is why it is on the wire. */
+  sound?: boolean;
 }
 
 export interface Position { x: number; y: number }

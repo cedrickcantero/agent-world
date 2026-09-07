@@ -101,6 +101,87 @@ describe('InterruptPolicy de-duplication and rate limiting', () => {
   });
 });
 
+describe('InterruptPolicy sound', () => {
+  // The cue is an in-app channel, so it plays in all three presence states, including the one where
+  // no desktop notification fires at all.
+  it('plays while a client is focused, when no desktop channel is used', () => {
+    const { policy } = policyAt();
+    const d = policy.decide(event(), watching, false);
+    expect(d.interrupt).toBe('none');
+    expect(d.sound).toBe(true);
+  });
+
+  it('plays on both desktop channels too', () => {
+    expect(policyAt().policy.decide(event(), away, false).sound).toBe(true);
+    expect(policyAt().policy.decide(event(), background, false).sound).toBe(true);
+  });
+
+  // The bug this exists for: inApp was the only signal the client had, and inApp is true for every
+  // event, so a session running in your own terminal (owned false, unwatched) chimed at the end of
+  // every single turn.
+  it('stays silent for an external session nobody asked to watch', () => {
+    const { policy } = policyAt();
+    const d = policy.decide(event({ owned: false }), away, false);
+    expect(d.inApp).toBe(true);
+    expect(d.sound).toBe(false);
+  });
+
+  it('plays for an external session that is explicitly watched', () => {
+    const { policy } = policyAt();
+    expect(policy.decide(event({ owned: false }), away, true).sound).toBe(true);
+  });
+
+  it('never plays for a duplicate', () => {
+    const { policy } = policyAt();
+    expect(policy.decide(event({ id: 'dup' }), away, false).sound).toBe(true);
+    expect(policy.decide(event({ id: 'dup' }), away, false).sound).toBe(false);
+  });
+
+  // The spec asks for the cue to obey the same per-agent rate limit as the desktop interrupt, or a
+  // burst of agents finishing at once is a burst of chimes.
+  it('obeys the same per-agent rate limit as the desktop interrupt', () => {
+    const { policy, advance } = policyAt();
+    expect(policy.decide(event({ id: 'a' }), away, false).sound).toBe(true);
+    advance(29_000);
+    expect(policy.decide(event({ id: 'b' }), away, false).sound).toBe(false);
+    advance(1_002);
+    expect(policy.decide(event({ id: 'c' }), away, false).sound).toBe(true);
+  });
+
+  it('rate limits the cue per agent, not globally', () => {
+    const { policy } = policyAt();
+    expect(policy.decide(event({ id: 'a', agentId: 'one' }), away, false).sound).toBe(true);
+    expect(policy.decide(event({ id: 'b', agentId: 'two' }), away, false).sound).toBe(true);
+  });
+
+  // The cue's clock is deliberately separate from the desktop one, because the desktop limiter is
+  // only reached after the focus check. Watching the map must not consume the desktop allowance for
+  // an agent and swallow the first real interrupt after you tab away.
+  it('does not let a chime while you are focused suppress the next desktop interrupt', () => {
+    const { policy, advance } = policyAt();
+    expect(policy.decide(event({ id: 'a' }), watching, false).sound).toBe(true);
+    advance(1_000);
+    const afterBlur = policy.decide(event({ id: 'b' }), away, false);
+    expect(afterBlur.interrupt).toBe('osascript');
+    // The cue itself is still inside its own window, so only the desktop fires.
+    expect(afterBlur.sound).toBe(false);
+  });
+});
+
+describe('InterruptPolicy de-duplication memory', () => {
+  // Unbounded, `seen` grew for the whole life of the server. Eviction is safe because every event
+  // id but a permission requestId embeds its own timestamp and can never recur.
+  it('forgets the oldest ids once it is full, and still de-duplicates recent ones', () => {
+    const { policy } = policyAt();
+    expect(policy.decide(event({ id: 'first' }), away, false).inApp).toBe(true);
+    for (let i = 0; i < 600; i++) policy.decide(event({ id: `filler-${i}`, agentId: `a${i}` }), away, false);
+    // The oldest id has been evicted, so it reads as new again. That is the accepted cost.
+    expect(policy.decide(event({ id: 'first' }), away, false).inApp).toBe(true);
+    // The most recent one is still remembered, which is what de-duplication is actually for.
+    expect(policy.decide(event({ id: 'filler-599', agentId: 'a599' }), away, false).inApp).toBe(false);
+  });
+});
+
 describe('InterruptPolicy coalescing', () => {
   it('summarises once more than three agents interrupt inside the window', () => {
     const { policy } = policyAt();
@@ -111,6 +192,26 @@ describe('InterruptPolicy coalescing', () => {
     const fourth = policy.decide(event({ id: 'e-four', agentId: 'four', agentName: 'four' }), away, false);
     expect(fourth.interrupt).toBe('osascript');
     expect(fourth.text).toBe('4 agents need you');
+  });
+
+  // The point of coalescing is ONE notification instead of several. Rewriting the text without
+  // suppressing anything made a busy moment noisier than no coalescing at all: five agents produced
+  // five notifications, the last two of them summaries.
+  it('emits exactly one desktop notification for a burst, not one per agent plus summaries', () => {
+    const { policy } = policyAt();
+    const interrupts: string[] = [];
+    for (const id of ['one', 'two', 'three', 'four', 'five', 'six']) {
+      const d = policy.decide(event({ id: `e-${id}`, agentId: id, agentName: id }), away, false);
+      // Every one of them is still recorded in full detail, which is what makes the silence safe.
+      expect(d.inApp).toBe(true);
+      if (d.interrupt !== 'none') interrupts.push(d.text);
+    }
+    expect(interrupts).toEqual([
+      'one is waiting for you',
+      'two is waiting for you',
+      'three is waiting for you',
+      '4 agents need you',
+    ]);
   });
 
   it('stops summarising once the window has passed', () => {
