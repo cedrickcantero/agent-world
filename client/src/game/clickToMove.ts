@@ -48,6 +48,19 @@ export function pathfindingBlockedTiles(
 }
 
 /**
+ * How long one step of a walk should take, in milliseconds.
+ *
+ * Without an override this is WALK_SPEED (config.ts, shared with Avatar's own velocity-driven
+ * movement), so a click-to-move walk reads at the same pace as holding a direction key. Travel
+ * passes an override instead: walking its paths honestly would take over thirty seconds across this
+ * map, so it computes a bounded budget of its own (see travel.ts) and divides it across the steps.
+ * Extracted from advance() so the arithmetic is testable without a Phaser scene.
+ */
+export function stepDuration(distance: number, override?: number): number {
+  return Math.max(1, override ?? (distance / WALK_SPEED) * 1000);
+}
+
+/**
  * Drives the avatar along a path one tile at a time, each step a fixed-duration tween (matching
  * WorldScene.walkToNote's existing technique) rather than physics velocity: a tween always
  * completes on schedule regardless of what it visually overlaps in transit, which is what keeps a
@@ -61,6 +74,8 @@ export class WalkDriver {
   private tween?: Phaser.Tweens.Tween;
   private path: Tile[] = [];
   private step = 0;
+  private stepMs?: number;
+  private onArrive?: () => void;
 
   constructor(private avatar: Avatar) {}
 
@@ -68,11 +83,13 @@ export class WalkDriver {
     return this.step < this.path.length;
   }
 
-  walk(path: Tile[]): void {
+  walk(path: Tile[], opts: { stepMs?: number; onArrive?: () => void } = {}): void {
     this.cancel();
-    if (path.length === 0) return;
+    if (path.length === 0) { opts.onArrive?.(); return; }
     this.path = path;
     this.step = 0;
+    this.stepMs = opts.stepMs;
+    this.onArrive = opts.onArrive;
     this.advance();
   }
 
@@ -81,6 +98,8 @@ export class WalkDriver {
     this.tween = undefined;
     this.path = [];
     this.step = 0;
+    this.stepMs = undefined;
+    this.onArrive = undefined;
   }
 
   /** Called every frame from WorldScene.update() so a walk in progress stops the instant a text
@@ -91,7 +110,13 @@ export class WalkDriver {
   }
 
   private advance(): void {
-    if (this.step >= this.path.length) { this.path = []; return; }
+    if (this.step >= this.path.length) {
+      this.path = [];
+      const arrived = this.onArrive;
+      this.onArrive = undefined;
+      arrived?.();
+      return;
+    }
     const tile = this.path[this.step];
     const target = { x: tile.x * TILE + TILE / 2, y: tile.y * TILE + TILE / 2 };
     const sprite = this.avatar.sprite;
@@ -100,8 +125,9 @@ export class WalkDriver {
     const distance = Math.hypot(dx, dy);
     // WALK_SPEED (config.ts, shared with Avatar's own velocity-driven movement) is world px/sec;
     // a per-tile tween at the same speed keeps a click-to-move walk reading at the same pace as
-    // holding a direction key, not visibly faster or slower.
-    const duration = Math.max(1, (distance / WALK_SPEED) * 1000);
+    // holding a direction key, not visibly faster or slower -- unless stepMs overrides it (see
+    // stepDuration's doc above).
+    const duration = stepDuration(distance, this.stepMs);
     this.tween = sprite.scene.tweens.add({
       targets: sprite,
       x: target.x,
