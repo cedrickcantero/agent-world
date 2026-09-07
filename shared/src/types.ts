@@ -124,6 +124,28 @@ export interface PermissionContext {
   decisionReason?: string;
 }
 
+/**
+ * One past session, built from its transcript on disk. Deliberately a summary and never a body: the
+ * transcripts total 853MB across about a thousand files, so the index holds what a list needs and
+ * nothing more.
+ */
+export interface SessionSummary {
+  sessionId: string;
+  cwd: string;
+  project: string;
+  startedAt: number;
+  endedAt: number;
+  durationMs: number;
+  /** The transcript's size on disk. A free proxy for how much happened, since counting messages
+   *  would mean reading every byte of every file, which is the one thing this index cannot afford. */
+  bytes: number;
+  /** The transcript's own customTitle, when it has one. There is no fallback to a first prompt: the
+   *  Entry type for a user turn carries no text, so inventing one would mean a second parser. */
+  title?: string;
+  model?: string;
+  gitBranch?: string;
+}
+
 export interface MapDimensions { width: number; height: number; dividerX: number } // in tiles
 
 export interface WorldState {
