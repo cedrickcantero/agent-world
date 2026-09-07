@@ -220,22 +220,26 @@ answer to presence alone.
 ## The roster
 
 `/` opens the roster, a panel of every agent split into two sections: agents with an unread event,
-pinned at the top and sorted newest first, then every other live agent below. A row in the first
-section never disappears the moment you click it or a permission resolves, unlike the old attention
-queue it replaced, so the agent you just acted on is still there a minute later when you go looking
-for it again, and clicking the pill opens the roster showing only that first section. The filter
-input above the list is focused as soon as the roster opens, so typing narrows both sections at once
+pinned at the top and sorted newest first, then every other live agent below. An agent you have
+dealt with does not disappear the way the old attention queue's row did the moment you clicked it,
+it stops being pinned: reading its event drops it into the lower section, where it goes on showing
+its project and status, so it is still there a minute later when you go looking for it again.
+Clicking the pill opens the roster showing only that first section. The filter input above the list
+is focused as soon as the roster opens, so typing narrows both sections at once
 by a case insensitive substring match against whatever a person would actually type: an agent's
 name, its project, and its working directory; a row for an event whose agent has already left the
 world has no agent to read those from, so it matches on the name and project the event itself
 carried instead. `N` skips the roster entirely and walks the avatar straight to the next agent that
-still has an unread event, cycling through them one at a time rather than sending you back to the
-same one twice in a row.
+still has an unread event, cycling through them one at a time: arriving opens that agent's panel and
+reads its events, so the one you were just taken to is off the list by the next press rather than
+being handed back to you.
 
-Clicking a row walks the avatar there and opens that agent's panel once it arrives, which is also
-what reads the row's event and clears it from the pill's count. A row for an agent that has left
-reads `has left` rather than what it last needed, and clicking it only marks that event read: there
-is nowhere left to walk to, so travel is skipped rather than sending the avatar to an empty tile.
+Clicking a row closes the roster, walks the avatar there and opens that agent's panel once it
+arrives; the click itself reads the row's event and clears it from the pill's count. The roster
+closes because it is drawn over the top of the detail panel it just asked for, and Escape closes it
+too. A row for an agent that has left reads `has left`, and clicking it only marks that event read
+and leaves the roster open, so a batch of them can be cleared in one go: there is nowhere left to
+walk to, so travel is skipped rather than sending the avatar to an empty tile.
 
 ## Projects on the floor
 

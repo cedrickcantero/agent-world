@@ -57,7 +57,13 @@ export function boot() {
     const next = nextNeedy([...new Set(needy)], lastNeedy);
     if (!next) return;
     lastNeedy = next;
-    scene.travelTo(next);
+    // Arriving opens that agent's panel, which is the same "you have now dealt with this" moment a
+    // roster row click already treats as reading the event. Without this the pill, the marker and
+    // the minimap dot stayed lit after N had walked you through the entire backlog, and with a
+    // single needy agent a second press of N just went back to the same one: nextNeedy steps
+    // through what is still unread, so nothing ever left the list. All of that agent's events, not
+    // just one: the panel shows its whole transcript, so they are all dealt with together.
+    scene.travelTo(next, () => store.events.markReadWhere((e) => e.agentId === next));
   };
 
   // One Chime for the whole page: a second one would duplicate the AudioContext for no reason,
