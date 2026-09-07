@@ -28,6 +28,8 @@ export class SessionIndex {
   private latest: SessionSummary[] = [];
   private failures = 0;
   private warnedCache = false;
+  /** The scan currently running, if any. See refresh() for why the guard lives in here. */
+  private inFlight: Promise<SessionSummary[]> | null = null;
 
   constructor(private opts: SessionIndexOptions, private warn: (line: string) => void = console.warn) {}
 
@@ -56,11 +58,31 @@ export class SessionIndex {
     }
   };
 
+  /**
+   * Scans, or joins the scan already running.
+   *
+   * The overlap guard lives HERE, inside the class, and not at the call site on purpose. It used to
+   * live in the interval in index.ts, which left the startup refresh outside it: with a 1s poll a
+   * second full scan began while the first was still running, both reached writeCache, and both
+   * truncate and write the same `${path}.tmp` before renaming it over the real cache, so an
+   * interleaved pair could rename invalid JSON into place. The failure counter was reset mid scan
+   * too. A guard inside the object cannot be reintroduced by a new call site.
+   */
   async refresh(): Promise<SessionSummary[]> {
+    if (this.inFlight) return this.inFlight;
+    this.inFlight = this.scan().finally(() => { this.inFlight = null; });
+    return this.inFlight;
+  }
+
+  private async scan(): Promise<SessionSummary[]> {
     this.cache = Object.keys(this.cache).length ? this.cache : await readCache(this.opts.cachePath);
     const next: IndexCache = {};
     const out: SessionSummary[] = [];
     this.failures = 0;
+    // Whether anything at all was summarised this pass. Every entry in `next` that was not
+    // summarised here was copied unchanged from the previous cache, so no reads plus the same
+    // number of entries means `next` is entry for entry what is already on disk.
+    let summarised = 0;
 
     for (const path of await this.transcripts()) {
       let facts;
@@ -82,6 +104,7 @@ export class SessionIndex {
         const summary = summarize(basename(path, '.jsonl'), headFacts(chunks.head), tailFacts(chunks.tail), facts);
         next[path] = { ...facts, summary };
         out.push(summary);
+        summarised++;
       } catch {
         // One unreadable transcript is a gap in a list, never a reason to abandon the rest, the same
         // posture parseFailures already takes for notes.
@@ -89,17 +112,25 @@ export class SessionIndex {
       }
     }
 
+    const changed = summarised > 0 || Object.keys(next).length !== Object.keys(this.cache).length;
     this.cache = next;
+    // Written only when the scan actually found something new. Unconditional writes cost a full
+    // JSON.stringify and a whole-file write of every summary on every pass, forever, for a
+    // directory that mostly does not change; on the old shared 1s interval that was once a second
+    // for as long as the server ran.
+    //
     // A cache that cannot be written is a slow next start, never a reason to lose the scan that has
     // already succeeded. Warned about once per run rather than once per refresh: an unwritable data
     // directory is a permanent condition for that run, and one line about it is information while
     // one line per refresh is noise. Same posture the notification sink takes.
-    try {
-      await writeCache(this.opts.cachePath, next);
-    } catch (e) {
-      if (!this.warnedCache) {
-        this.warnedCache = true;
-        this.warn(`agent-world: history index cache is off for this run: ${e instanceof Error ? e.message : String(e)}`);
+    if (changed) {
+      try {
+        await writeCache(this.opts.cachePath, next);
+      } catch (e) {
+        if (!this.warnedCache) {
+          this.warnedCache = true;
+          this.warn(`agent-world: history index cache is off for this run: ${e instanceof Error ? e.message : String(e)}`);
+        }
       }
     }
     // Newest first: a history list is read top down and the most recent session is the one you are

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { join } from 'node:path';
-import { mkdtemp } from 'node:fs/promises';
+import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import * as L from '../fixtures/lines.js';
 import { makeClaudeHome, writeSession, appendSession } from '../fixtures/claudeHome.js';
@@ -160,6 +160,9 @@ describe('SessionIndex', () => {
       (line) => warnings.push(line),
     );
     expect((await index.refresh()).map((s) => s.sessionId)).toEqual(['s1']);
+    // A second session, so the second refresh has a genuine change to write and really does try
+    // again. Without it the write-only-when-changed rule would make this pass for the wrong reason.
+    await writeSession(home, CWD, 's2', [L.userPrompt], T0 + 1000);
     await index.refresh();
     expect(warnings).toHaveLength(1);
   });
@@ -191,6 +194,62 @@ describe('SessionIndex', () => {
     const home = await makeClaudeHome();
     const index = await indexIn(home);
     expect(await index.refresh()).toEqual([]);
+  });
+
+  // The guard used to live in the interval in index.ts, which left the startup refresh outside it:
+  // with a 1s poll a second scan began while the first ran, and both write the same `.tmp` path
+  // before renaming it over the cache, so an interleaved pair could rename invalid JSON into place.
+  it('runs one scan for two overlapping refreshes, and answers both with it', async () => {
+    const home = await makeClaudeHome();
+    await writeSession(home, CWD, 's1', [L.userPrompt], T0);
+    const index = await indexIn(home);
+    const reads: string[] = [];
+    const original = index.readChunks;
+    index.readChunks = async (p, size) => { reads.push(p); return original.call(index, p, size); };
+    const [a, b] = await Promise.all([index.refresh(), index.refresh()]);
+    expect(reads).toHaveLength(1);
+    expect(a).toBe(b);
+    expect(a.map((s) => s.sessionId)).toEqual(['s1']);
+  });
+
+  it('scans again once the in-flight scan has finished', async () => {
+    const home = await makeClaudeHome();
+    const path = await writeSession(home, CWD, 's1', [L.userPrompt], T0);
+    const index = await indexIn(home);
+    await Promise.all([index.refresh(), index.refresh()]);
+    await appendSession(path, [L.assistantText], T0 + 30_000);
+    const [s] = await index.refresh();
+    expect(s.endedAt).toBeGreaterThan(s.startedAt);
+  });
+
+  // The cache was rewritten in full on every pass: a whole-file write of every summary, once a
+  // second, forever, for a directory that mostly does not change.
+  it('does not rewrite the cache when nothing has changed', async () => {
+    const home = await makeClaudeHome();
+    await writeSession(home, CWD, 's1', [L.userPrompt], T0);
+    const dir = await mkdtemp(join(tmpdir(), 'aw-index-'));
+    const cachePath = join(dir, 'index.json');
+    const index = new SessionIndex({ claudeHome: home, cachePath });
+    await index.refresh();
+    // A sentinel the index would have to overwrite to write at all. Safe to leave invalid: the
+    // cache is only re-read when the in-memory one is empty, which it no longer is.
+    await writeFile(cachePath, 'SENTINEL', 'utf8');
+    await index.refresh();
+    expect(await readFile(cachePath, 'utf8')).toBe('SENTINEL');
+  });
+
+  it('writes the cache again as soon as something does change', async () => {
+    const home = await makeClaudeHome();
+    await writeSession(home, CWD, 's1', [L.userPrompt], T0);
+    const dir = await mkdtemp(join(tmpdir(), 'aw-index-'));
+    const cachePath = join(dir, 'index.json');
+    const index = new SessionIndex({ claudeHome: home, cachePath });
+    await index.refresh();
+    await writeFile(cachePath, 'SENTINEL', 'utf8');
+    await writeSession(home, CWD, 's2', [L.userPrompt], T0 + 1000);
+    await index.refresh();
+    const written = JSON.parse(await readFile(cachePath, 'utf8')) as Record<string, unknown>;
+    expect(Object.keys(written)).toHaveLength(2);
   });
 
   it('serves the last refresh from sessions() without touching the disk again', async () => {

@@ -17,6 +17,11 @@ export interface Config {
   projectDirs: string[];
   port: number;
   pollMs: number;
+  /** How long the history index waits between scans. Much longer than pollMs on purpose: agent
+   *  presence has to feel live, while a past session's summary cannot change at all and a new
+   *  transcript showing up a minute late in a history panel is nothing. Sharing the 1s agent poll
+   *  meant a readdir per project directory and a stat per transcript every second, forever. */
+  historyPollMs: number;
   liveWindowMs: number;
   idleAfterMs: number;
   subagentGraceMs: number;
@@ -95,6 +100,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     projectDirs: env.PROJECT_DIRS ? env.PROJECT_DIRS.split(':').map((p) => p.trim()).filter(Boolean) : [],
     port: num(env.PORT, 4310),
     pollMs: num(env.POLL_MS, 1000),
+    historyPollMs: num(env.HISTORY_POLL_MS, 60000),
     liveWindowMs: num(env.LIVE_WINDOW, 300000),
     idleAfterMs: num(env.IDLE_AFTER, 120000),
     subagentGraceMs: num(env.SUBAGENT_GRACE, 60000),

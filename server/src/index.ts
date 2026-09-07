@@ -34,9 +34,12 @@ async function main() {
   }
 
   const sessionIndex = new SessionIndex({ claudeHome: cfg.claudeHome, cachePath: join(cfg.dataDir, 'index.json') });
-  // Deliberately not awaited: the first scan of a thousand transcripts is slower than everything
-  // else in startup put together, and the world is useful before the history is.
-  void sessionIndex.refresh();
+  // Deliberately not awaited: the first scan of every transcript on disk is slower than everything
+  // else in startup put together, and the world is useful before the history is. Caught like the
+  // interval's call below, so a rejection here is a logged line rather than an unhandled rejection.
+  // Overlapping with the interval's first scan is handled inside SessionIndex.refresh(), which
+  // joins a scan already running rather than starting a second one.
+  void sessionIndex.refresh().catch((e) => console.error('history refresh failed', e));
 
   const vaults = await discoverVaults(cfg.obsidianRegistry, cfg.vaultDirs);
   if (vaults.length === 0) {
@@ -140,19 +143,21 @@ async function main() {
   console.log(`agent-world server on http://127.0.0.1:${server.port}  vaults: ${vaults.map((v) => v.name).join(', ')}`);
 
   let polling = false;
-  let indexing = false;
   const timer = setInterval(async () => {
     if (!polling) {
       polling = true;
       try { await agents.poll(); } catch (e) { console.error('poll failed', e); } finally { polling = false; }
     }
-    if (!indexing) {
-      indexing = true;
-      // Not awaited here either: a rescan can run longer than pollMs, and blocking the agent poll
-      // on it would make agent presence lag behind a slow transcript scan.
-      sessionIndex.refresh().catch((e) => console.error('history refresh failed', e)).finally(() => { indexing = false; });
-    }
   }, cfg.pollMs);
+
+  // Its own timer, at its own much slower interval (HISTORY_POLL_MS, a minute by default). Sharing
+  // the 1s agent poll meant a readdir per project directory and a stat per transcript every second
+  // for as long as the server ran, and agent presence is the only thing that has to feel live: a
+  // past session's summary cannot change. Not awaited, and no guard here: a scan can run longer
+  // than the interval, and refresh() joins the scan already running rather than starting a second.
+  const historyTimer = setInterval(() => {
+    sessionIndex.refresh().catch((e) => console.error('history refresh failed', e));
+  }, cfg.historyPollMs);
 
   // Each step runs even if an earlier one throws, so e.g. a stuck agent stream cannot prevent the
   // server socket from closing and the process from exiting. Guarded against re-entry so a second
@@ -163,6 +168,7 @@ async function main() {
     if (shuttingDown) return;
     shuttingDown = true;
     clearInterval(timer);
+    clearInterval(historyTimer);
     const steps: Array<[string, () => Promise<unknown>]> = [
       ['stop agents', () => controller.stopAll()],
       ['stop vault watcher', () => vault.stop()],

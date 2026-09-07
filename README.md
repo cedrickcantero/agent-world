@@ -316,6 +316,7 @@ under different roots apart.
 | PROJECT_DIRS | unset | colon-separated workspace roots; every directory one level down becomes a desk on the floor (see Projects on the floor, above) |
 | PORT | 4310 | server port |
 | POLL_MS | 1000 | transcript poll interval |
+| HISTORY_POLL_MS | 60000 | how often the transcript history index rescans; deliberately much slower than POLL_MS, since a past session's summary cannot change |
 | LIVE_WINDOW | 300000 | ms of quiet before a transcript-only session is dropped |
 | IDLE_AFTER | 120000 | ms of quiet before an agent shows idle |
 | SUBAGENT_GRACE | 60000 | ms after a subagent ends its turn before it shows done |

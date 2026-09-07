@@ -74,6 +74,25 @@ describe('loadConfig SOCKET_HALF_CLOSE_MS', () => {
   });
 });
 
+// Deliberately not the agent poll interval. The index shared POLL_MS at 1000ms, which meant a
+// readdir per project directory and a stat per transcript every second for as long as the server
+// ran, for a directory that mostly does not change.
+describe('loadConfig HISTORY_POLL_MS', () => {
+  it('defaults to a minute, far longer than the agent poll', () => {
+    const cfg = loadConfig({} as NodeJS.ProcessEnv);
+    expect(cfg.historyPollMs).toBe(60000);
+    expect(cfg.historyPollMs).toBeGreaterThan(cfg.pollMs);
+  });
+
+  it('takes the value from the environment', () => {
+    expect(loadConfig({ HISTORY_POLL_MS: '5000' } as NodeJS.ProcessEnv).historyPollMs).toBe(5000);
+  });
+
+  it('falls back to the default for a non-numeric value', () => {
+    expect(loadConfig({ HISTORY_POLL_MS: 'hourly' } as NodeJS.ProcessEnv).historyPollMs).toBe(60000);
+  });
+});
+
 describe('DATA_DIR', () => {
   it('defaults to a directory of its own under home', () => {
     expect(loadConfig({}).dataDir).toBe(join(homedir(), '.agent-world'));
