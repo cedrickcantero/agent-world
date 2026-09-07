@@ -7,6 +7,10 @@ async function ready(page: Page) {
   // that can beat Phaser's own create(). Wait for the avatar to actually exist before touching the
   // scene, or an early test reads `undefined` off a scene that is not built yet.
   await page.waitForFunction(() => !!(window as any).__app?.scene?.avatar);
+  // agent:watch is a control message, and the fixture refuses an unsigned one exactly as the real
+  // server does. The token is fetched asynchronously when the socket opens, so a send() issued
+  // before it lands would go out unsigned and be refused, which is a flake, not a finding.
+  await page.waitForFunction(() => (window as any).__app?.net?.hasToken?.() === true);
 }
 
 // The minimap camera is placed bottom-right with a fixed 10px margin (Minimap.place()), 220x120,
@@ -36,6 +40,7 @@ test('an event raises the attention pill, and clicking its row travels to the ag
   await page.waitForTimeout(300);
 
   const before = await page.evaluate(() => (window as any).__app.scene.cameras.main.scrollX);
+  await expect(page.locator('#panel')).toBeHidden();
   await pill.click();
   await expect(page.locator('.attention-row')).toHaveCount(1);
   await page.locator('.attention-row').click();
@@ -43,10 +48,18 @@ test('an event raises the attention pill, and clicking its row travels to the ag
   // The camera went to the agent, and the pill cleared because the row was read.
   await expect.poll(async () => page.evaluate(() => (window as any).__app.scene.cameras.main.scrollX)).not.toBe(before);
   await expect(page.locator('[data-attention]')).toHaveCount(0);
+
+  // And the agent's panel opened. Panning alone left the user looking at a character with nothing
+  // to act on, which turns the queue into a counter you can only dismiss: whatever the event was
+  // about (a permission to approve above all) is answered in the panel.
+  await expect(page.locator('#panel h4')).toContainText('fixture-agent');
 });
 
 test('the character marks while an event is unread', async ({ page }) => {
   await ready(page);
+  // The baseline first. Without it this spec passes just as happily against a marker that is
+  // always on, which is no assertion at all.
+  await expect(page.locator('.ov.needs-you')).toHaveCount(0);
   await page.evaluate(() => (window as any).__app.net.send({ type: 'agent:watch', agentId: 'sess1', watch: true }));
   await expect(page.locator('.ov.needs-you')).toHaveCount(1);
 });
