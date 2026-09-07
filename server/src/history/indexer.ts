@@ -31,7 +31,7 @@ export class SessionIndex {
   constructor(private opts: SessionIndexOptions, private warn: (line: string) => void = console.warn) {}
 
   get parseFailures(): number { return this.failures; }
-  sessions(): SessionSummary[] { return this.latest; }
+  sessions(): SessionSummary[] { return [...this.latest]; }
 
   /**
    * Reads the first and last CHUNK bytes of a file. A property rather than a method so a test can
@@ -135,7 +135,18 @@ function entriesIn(chunk: string): Entry[] {
   const out: Entry[] = [];
   for (const line of chunk.split('\n')) {
     if (!line.trim()) continue;
-    const entry = parseEntry(line);
+    // parseEntry calls JSON.parse without a guard, so it THROWS on a partial line rather than
+    // returning null. Chunks are byte slices, not line aligned, so every transcript larger than one
+    // chunk ends its head and begins its tail mid-line by construction: a fragment here is the
+    // normal case, not an error. Without this catch the throw escapes to refresh(), which drops the
+    // whole file and counts it as a parse failure, so the index would be empty for essentially
+    // every real transcript while every small fixture still passed.
+    let entry: Entry | null = null;
+    try {
+      entry = parseEntry(line);
+    } catch {
+      continue;
+    }
     if (entry) out.push(entry);
   }
   return out;

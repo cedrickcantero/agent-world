@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { join } from 'node:path';
-import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import * as L from '../fixtures/lines.js';
 import { makeClaudeHome, writeSession, appendSession } from '../fixtures/claudeHome.js';
@@ -118,6 +118,22 @@ describe('SessionIndex', () => {
     expect((await index.refresh()).map((s) => s.sessionId)).toEqual(['s1']);
     await index.refresh();
     expect(warnings).toHaveLength(1);
+  });
+
+  // The case every real transcript hits and no small fixture does: chunks are byte slices, so a file
+  // larger than one chunk always has a fragment at the boundary. Averages on a real machine are
+  // about 841KB per file, so getting this wrong empties the index in production while the suite
+  // stays green.
+  it('indexes a transcript larger than a chunk, whose head and tail end mid line', async () => {
+    const home = await makeClaudeHome();
+    // Enough padded lines to push well past two 64KB chunks, so both ends land mid line.
+    const filler = Array.from({ length: 400 }, () => L.assistantToolUse);
+    await writeSession(home, CWD, 's1', [L.customTitle, L.userPrompt, ...filler, L.assistantText], T0);
+    const index = await indexIn(home);
+    const found = await index.refresh();
+    expect(found.map((s) => s.sessionId)).toEqual(['s1']);
+    expect(found[0].title).toBe('Host console rebuild');
+    expect(index.parseFailures).toBe(0);
   });
 
   it('reports an empty list when there is nothing to index', async () => {
