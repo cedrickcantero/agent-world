@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect } from 'vitest';
-import { Minimap, colorForStatus, containsPoint, fitZoom, worldPointIn } from './Minimap.js';
+import { Minimap, ATTENTION_DOT, colorForStatus, containsPoint, dotColorFor, fitZoom, worldPointIn } from './Minimap.js';
 import { Store } from '../state/store.js';
 
 // The minimap is a second camera drawn over the world, so WorldScene has to know when a click
@@ -61,6 +61,20 @@ describe('colorForStatus', () => {
 
   it('falls back to white for an unrecognized status', () => {
     expect(colorForStatus('bogus')).toBe(0xffffff);
+  });
+});
+
+// An agent with an unread event needs to stand out on the minimap the same way it does on the
+// floor (see agentLayer.ts's needs-you class): the dot's own status colour already carries meaning
+// (working vs waiting vs idle), so "needs you" has to override it with one colour reserved for
+// exactly that, rather than compete for the same visual channel.
+describe('dotColorFor', () => {
+  it('uses the attention colour for an agent with unread events', () => {
+    expect(dotColorFor('idle', true)).toBe(ATTENTION_DOT);
+  });
+
+  it('falls back to the status colour otherwise', () => {
+    expect(dotColorFor('working', false)).toBe(colorForStatus('working'));
   });
 });
 

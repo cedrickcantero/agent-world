@@ -52,6 +52,23 @@ export function colorForStatus(status: string): number {
   return COLOR[status] ?? 0xffffff;
 }
 
+// Reuses the same 0xffd166 the 'waiting' status already draws with (it happens to sit in the same
+// warm-yellow range that reads as "look here"), but it is its own constant rather than an alias for
+// COLOR.waiting: the two mean different things (one agent status, one "you have an unread event")
+// and must not accidentally drift together if either palette changes later.
+export const ATTENTION_DOT = 0xffd166;
+
+/**
+ * The colour for one agent's minimap dot. An unread event always wins over the status colour: the
+ * dot's colour is already how a status reads at a glance (working/waiting/idle/...), so layering a
+ * second meaning onto the same colour would make "needs you" and "is waiting" indistinguishable at
+ * dot size. Overriding, rather than blending, keeps the one colour that means "this one wants
+ * something" unambiguous no matter what status the agent happens to be in.
+ */
+export function dotColorFor(status: string, needsYou: boolean): number {
+  return needsYou ? ATTENTION_DOT : colorForStatus(status);
+}
+
 export function fitZoom(map: MapDimensions): number {
   const w = map.width * TILE, h = map.height * TILE;
   return Math.min(W / w, H / h);
@@ -103,7 +120,7 @@ export class Minimap {
     const z = this.cam.zoom;
     const r = Math.max(2, 3 / z);
     for (const n of this.store.state.notes) { g.fillStyle(0x5a4a2a, 1); g.fillRect(n.position.x - r, n.position.y - r, r * 2, r * 2); }
-    for (const a of this.store.state.agents) { g.fillStyle(colorForStatus(a.status), 1); g.fillCircle(a.position.x, a.position.y, r * 1.4); }
+    for (const a of this.store.state.agents) { g.fillStyle(dotColorFor(a.status, this.store.events.unreadFor(a.id)), 1); g.fillCircle(a.position.x, a.position.y, r * 1.4); }
     g.fillStyle(0xffffff, 1); g.fillRect(avatar.x - r * 1.5, avatar.y - r * 1.5, r * 3, r * 3);
     // What the main camera is looking at. Drawn last so it sits over the dots, and drawn always,
     // not only while the camera is detached: the box is how you tell the two apart at a glance,

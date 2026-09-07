@@ -8,6 +8,9 @@ html, body { margin: 0; height: 100%; background: #07080c; color: #cfd3dc; font-
 .ov .bubble { position: absolute; left: 0; top: -44px; transform: translateX(-50%); font-size: 11px; padding: 1px 6px; border-radius: 3px; white-space: nowrap; background: #e8ebf2; color: #111; max-width: 140px; overflow: hidden; text-overflow: ellipsis; }
 .ov.sub .name { font-size: 9px; }
 .ov.dim { opacity: 0.3; }
+/* Bright enough to find from across the floor, and distinct from every status colour so it reads
+   as "this one wants something" rather than as another state. */
+.ov.needs-you .name { color: #ffd166; }
 .bubble.working { background: #8fe388; } .bubble.waiting { background: #ffd166; } .bubble.idle { background: #8f97ab; }
 .bubble.starting { background: #8ec5ff; } .bubble.finished { background: #c9c9c9; } .bubble.offline { background: #6a6a6a; color: #eee; }
 .hint { position: absolute; left: 0; top: 0; font-size: 12px; color: #fff; background: #000a; padding: 2px 8px; border-radius: 3px; border: 1px solid #fff3; transform: translate(-50%, 0); white-space: nowrap; pointer-events: none; }

@@ -37,11 +37,18 @@ export class AgentLayer {
   readonly group: Phaser.Physics.Arcade.StaticGroup;
   readonly sprites = new Map<string, AgentSprite>();
   private off: () => void;
+  private offEvents: () => void;
   private dimProject: string | null = null;
 
   constructor(private scene: Phaser.Scene, private store: Store, private overlay: Overlay) {
     this.group = scene.physics.add.staticGroup();
     this.off = store.on((e) => this.onEvent(e));
+    // EventStore has its own listener list, separate from Store's: a new event reaches both (Store
+    // forwards it as an 'event' StoreEvent when it arrives over the socket), but markRead/
+    // markAllRead only ever fire EventStore's own listeners. The needs-you marker has to clear the
+    // moment an event is read, not just appear when one arrives, so it is wired to EventStore
+    // directly rather than piggybacking on onEvent()'s Store-only cases.
+    this.offEvents = store.events.on(() => this.refreshAllOverlays());
     this.sync();
   }
 
@@ -82,16 +89,19 @@ export class AgentLayer {
   private refreshOverlay(s: AgentSprite) {
     const a = s.agent;
     const dim = this.dimProject !== null && a.project !== this.dimProject;
+    const needsYou = this.store.events.unreadFor(a.id);
     s.setDimmed(dim);
-    this.overlay.set(a.id, { x: a.position.x, y: a.position.y, name: truncateName(a.name), bubble: bubbleFor(a), bubbleClass: a.status, cls: `${a.kind === 'subagent' ? 'sub' : ''} ${dim ? 'dim' : ''}` });
+    this.overlay.set(a.id, { x: a.position.x, y: a.position.y, name: truncateName(a.name), bubble: bubbleFor(a), bubbleClass: a.status, cls: `${a.kind === 'subagent' ? 'sub' : ''} ${dim ? 'dim' : ''} ${needsYou ? 'needs-you' : ''}` });
   }
 
-  setProjectFilter(project: string | null) { this.dimProject = project; for (const s of this.sprites.values()) this.refreshOverlay(s); }
+  private refreshAllOverlays() { for (const s of this.sprites.values()) this.refreshOverlay(s); }
+
+  setProjectFilter(project: string | null) { this.dimProject = project; this.refreshAllOverlays(); }
 
   nearest(x: number, y: number, radius: number): AgentSprite | null {
     const candidates = [...this.sprites.values()].map((s) => ({ x: s.sprite.x, y: s.sprite.y, sprite: s }));
     return pickNearest(candidates, x, y, radius)?.sprite ?? null;
   }
 
-  destroy() { this.off(); }
+  destroy() { this.off(); this.offEvents(); }
 }
