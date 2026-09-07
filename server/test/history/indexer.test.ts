@@ -33,6 +33,50 @@ describe('SessionIndex', () => {
     expect(s.project).toBe('warehouse-tools');
   });
 
+  // The finding this reader was rewritten for. A real transcript's head is mostly attachment and
+  // queue-operation records, which parseEntry returns null for, and it is the attachment records
+  // that state cwd and gitBranch. Reading only what parseEntry recognised left cwd empty for 11 of
+  // 110 real sessions and a branch missing for 107 of them.
+  it('takes cwd and branch from an attachment record, which parseEntry ignores', async () => {
+    const home = await makeClaudeHome();
+    await writeSession(home, CWD, 's1', [L.queueOp, L.attachmentCwd], T0);
+    const index = await indexIn(home);
+    const [s] = await index.refresh();
+    expect(s.cwd).toBe(CWD);
+    expect(s.project).toBe('warehouse-tools');
+    expect(s.gitBranch).toBe('staging');
+  });
+
+  // 110 of 110 real transcripts state a branch in their tail, even when nothing in their head does.
+  // The filler is what makes this real: it pushes the only record that states a branch past the
+  // head chunk entirely, so a reader that scans the head alone cannot answer.
+  it('uses a branch and model that only the tail states', async () => {
+    const home = await makeClaudeHome();
+    const bare = (n: number) => JSON.stringify({
+      type: 'queue-operation', operation: 'enqueue', timestamp: '2026-09-02T01:20:00.000Z',
+      prompt: `queued ${n} `.padEnd(1200, '.'),
+    });
+    const filler = Array.from({ length: 200 }, (_, n) => bare(n));
+    await writeSession(home, CWD, 's1', [...filler, L.assistantText], T0);
+    const index = await indexIn(home);
+    const [s] = await index.refresh();
+    expect(s.gitBranch).toBe('staging');
+    expect(s.model).toBe('claude-fable-5-1');
+  });
+
+  // 84 of 110 real transcripts carry a custom-title record and only 5 state it in their head chunk:
+  // a session is named long after it starts, so the title usually lives well past the first 64KB.
+  it('reads a custom title that only the tail states', async () => {
+    const home = await makeClaudeHome();
+    const filler = Array.from({ length: 200 }, (_, n) => JSON.stringify({
+      type: 'queue-operation', operation: 'enqueue', timestamp: '2026-09-02T01:20:00.000Z',
+      prompt: `queued ${n} `.padEnd(1200, '.'),
+    }));
+    await writeSession(home, CWD, 's1', [...filler, L.customTitle, L.assistantText], T0);
+    const index = await indexIn(home);
+    expect((await index.refresh())[0].title).toBe('Host console rebuild');
+  });
+
   it('reads a custom title when the transcript has one', async () => {
     const home = await makeClaudeHome();
     await writeSession(home, CWD, 's1', [L.customTitle, L.userPrompt], T0);
@@ -121,18 +165,25 @@ describe('SessionIndex', () => {
   });
 
   // The case every real transcript hits and no small fixture does: chunks are byte slices, so a file
-  // larger than one chunk always has a fragment at the boundary. Averages on a real machine are
-  // about 841KB per file, so getting this wrong empties the index in production while the suite
-  // stays green.
+  // larger than one chunk always has a fragment at the boundary. Files average about 4MB each on a
+  // real machine, so getting this wrong empties the index in production while the suite stays
+  // green.
   it('indexes a transcript larger than a chunk, whose head and tail end mid line', async () => {
     const home = await makeClaudeHome();
     // Enough padded lines to push well past two 64KB chunks, so both ends land mid line.
     const filler = Array.from({ length: 400 }, () => L.assistantToolUse);
-    await writeSession(home, CWD, 's1', [L.customTitle, L.userPrompt, ...filler, L.assistantText], T0);
+    // An mtime well after the last line's own timestamp, so an endedAt taken from the file rather
+    // than from the transcript is visibly wrong instead of coincidentally equal.
+    const mtime = T0 + 300_000;
+    await writeSession(home, CWD, 's1', [L.customTitle, L.userPrompt, ...filler, L.assistantText], mtime);
     const index = await indexIn(home);
     const found = await index.refresh();
     expect(found.map((s) => s.sessionId)).toEqual(['s1']);
     expect(found[0].title).toBe('Host console rebuild');
+    // Against the final line's own timestamp, not just "not a crash": asserting only head-derived
+    // facts here would still pass if endedAt always fell back to the file's mtime.
+    expect(found[0].endedAt).toBe(Date.parse('2026-09-02T01:33:00.000Z'));
+    expect(found[0].endedAt).not.toBe(mtime);
     expect(index.parseFailures).toBe(0);
   });
 

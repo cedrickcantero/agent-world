@@ -1,6 +1,6 @@
 import { basename } from 'node:path';
 import type { SessionSummary } from '@agent-world/shared';
-import type { Entry } from '../claude/entry.js';
+import type { TranscriptFacts } from './facts.js';
 
 /** The parts of a file's stat this needs. Narrowed so a test can describe one in a line, and so
  *  nothing here is tempted to reach for the filesystem itself. */
@@ -10,35 +10,40 @@ export interface FileFacts {
 }
 
 /**
- * Builds one past session's summary from what was read out of its transcript.
+ * Builds one past session's summary from the facts folded out of each end of its transcript.
  *
- * Pure: the caller does the reading and the parsing, this only decides what a summary says. That
- * split is what lets the interesting rules (which entry wins for each field, and what happens when
- * none of them do) be tested without a filesystem.
+ * Pure: the caller does the reading and the folding, this only decides what a summary says. That
+ * split is what lets the interesting rules (which end wins for each field, and what happens when
+ * neither answers) be tested without a filesystem.
  *
- * `head` is every entry parsed from the file's first 64KB, in order, and it is SCANNED rather than
- * indexed: real transcripts open with queue-operation records and hook attachments that parseEntry
- * returns null for, so the first useful entry is rarely the first line.
+ * `head` is the fold of the file's first 64KB with the FIRST value winning per field; `tail` is the
+ * fold of its last 64KB, whose `at` is the LAST timestamp in the chunk rather than the first (see
+ * the indexer, which folds the tail in both directions to get that). Neither is a parsed Entry:
+ * summaries are built from raw records because the records that carry cwd, gitBranch and timestamp
+ * early in a real transcript are `attachment` records, which parseEntry drops. See facts.ts.
  */
 export function summarize(
   sessionId: string,
-  head: readonly Entry[],
-  last: Entry | null,
+  head: TranscriptFacts,
+  tail: TranscriptFacts,
   file: FileFacts,
 ): SessionSummary {
-  const withAt = head.find((e) => e.kind !== 'title');
-  const withCwd = head.find((e) => e.kind !== 'title' && e.cwd) as Extract<Entry, { cwd?: string }> | undefined;
-  const titled = head.find((e) => e.kind === 'title');
-  // Per field, not per entry: the first assistant entry in a head does not always carry both, and
-  // taking whatever that one entry happens to have would silently drop a model or a branch that the
-  // next entry states plainly.
-  const assistants = head.filter((e) => e.kind === 'assistant') as Extract<Entry, { kind: 'assistant' }>[];
-  const model = assistants.find((e) => e.model)?.model;
-  const gitBranch = assistants.find((e) => e.gitBranch)?.gitBranch;
-
-  const startedAt = withAt ? withAt.at : file.mtimeMs;
-  const endedAt = last && last.kind !== 'title' ? last.at : file.mtimeMs;
-  const cwd = withCwd?.cwd ?? '';
+  // The head wins for when it started, where it ran and what it is called: those are properties of
+  // the session's opening, and the tail's `at` is deliberately the end of the file.
+  const startedAt = head.at ?? file.mtimeMs;
+  // A 64KB tail can miss a complete final line on a transcript whose last record is enormous. The
+  // file's mtime is correct to within its last write, which is close enough for a list.
+  const endedAt = tail.at ?? file.mtimeMs;
+  // Everything except the two timestamps falls back to the tail when the head never said, because
+  // a session states these facts all through its file and which 64KB happens to contain them is an
+  // accident of how the transcript was written. Measured over 110 real transcripts, the fallback is
+  // the difference between 105 and 110 summaries with a cwd, between 3 and 110 with a branch, and
+  // between 5 and 77 with a title: a custom-title record is written when the session is NAMED,
+  // which is usually long after its first 64KB. The head still wins wherever it answers.
+  const cwd = head.cwd ?? tail.cwd ?? '';
+  const title = head.title ?? tail.title;
+  const model = head.model ?? tail.model;
+  const gitBranch = head.gitBranch ?? tail.gitBranch;
 
   const summary: SessionSummary = {
     sessionId,
@@ -53,7 +58,7 @@ export function summarize(
     durationMs: Math.max(0, endedAt - startedAt),
     bytes: file.size,
   };
-  if (titled && titled.kind === 'title') summary.title = titled.title;
+  if (title) summary.title = title;
   if (model) summary.model = model;
   if (gitBranch) summary.gitBranch = gitBranch;
   return summary;

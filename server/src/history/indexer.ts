@@ -1,12 +1,12 @@
 import { open, readdir, stat } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import type { SessionSummary } from '@agent-world/shared';
-import { parseEntry, type Entry } from '../claude/entry.js';
 import { isFresh, readCache, writeCache, type IndexCache } from './cache.js';
+import { foldFacts, type TranscriptFacts } from './facts.js';
 import { summarize } from './summarize.js';
 
 /** How much of each end of a transcript is read. Big enough to clear the queue-operation records
- *  and hook attachments that open a real transcript, small enough that a thousand files is cheap. */
+ *  and hook attachments that open a real transcript, small enough that a hundred files is cheap. */
 export const CHUNK = 64 * 1024;
 
 export interface SessionIndexOptions {
@@ -18,9 +18,10 @@ export interface SessionIndexOptions {
  * Turns the transcripts under $CLAUDE_HOME/projects into summaries, reading only the ends of each
  * file and reusing a cache for the ones that have not changed.
  *
- * The two rules this exists to honour: never decode a project path from the encoded directory name
- * (lossy, and it has produced paths that do not exist), and never read a whole transcript (853MB
- * across about a thousand files on a real machine).
+ * The three rules this exists to honour: never decode a project path from the encoded directory
+ * name (lossy, and it has produced paths that do not exist), never read a whole transcript (110
+ * files totalling 440MB on a real machine, averaging about 4MB each), and take each field from
+ * whatever record states it rather than from the three types parseEntry recognises (see facts.ts).
  */
 export class SessionIndex {
   private cache: IndexCache = {};
@@ -36,7 +37,7 @@ export class SessionIndex {
   /**
    * Reads the first and last CHUNK bytes of a file. A property rather than a method so a test can
    * replace it to prove a cached file was never touched, which is the guarantee that makes a
-   * thousand-file scan viable.
+   * hundred-file scan viable.
    */
   readChunks = async (path: string, size: number): Promise<{ head: string; tail: string }> => {
     const handle = await open(path, 'r');
@@ -77,8 +78,8 @@ export class SessionIndex {
         continue;
       }
       try {
-        const { head, tail } = await this.readChunks(path, facts.size);
-        const summary = summarize(basename(path, '.jsonl'), entriesIn(head), lastEntryIn(tail), facts);
+        const chunks = await this.readChunks(path, facts.size);
+        const summary = summarize(basename(path, '.jsonl'), headFacts(chunks.head), tailFacts(chunks.tail), facts);
         next[path] = { ...facts, summary };
         out.push(summary);
       } catch {
@@ -129,32 +130,22 @@ export class SessionIndex {
   }
 }
 
-/** Every entry a chunk yields, in order, skipping the lines parseEntry does not recognise. The head
- *  is scanned rather than indexed because the first useful entry is rarely the first line. */
-function entriesIn(chunk: string): Entry[] {
-  const out: Entry[] = [];
-  for (const line of chunk.split('\n')) {
-    if (!line.trim()) continue;
-    // parseEntry calls JSON.parse without a guard, so it THROWS on a partial line rather than
-    // returning null. Chunks are byte slices, not line aligned, so every transcript larger than one
-    // chunk ends its head and begins its tail mid-line by construction: a fragment here is the
-    // normal case, not an error. Without this catch the throw escapes to refresh(), which drops the
-    // whole file and counts it as a parse failure, so the index would be empty for essentially
-    // every real transcript while every small fixture still passed.
-    let entry: Entry | null = null;
-    try {
-      entry = parseEntry(line);
-    } catch {
-      continue;
-    }
-    if (entry) out.push(entry);
-  }
-  return out;
+/** The head chunk read forwards: the first record to state each field wins, because the head is
+ *  where a session says what it is. */
+function headFacts(chunk: string): TranscriptFacts {
+  return foldFacts(chunk.split('\n'));
 }
 
-/** The last entry a tail chunk yields. The first line of a tail is usually a fragment of a line that
- *  began before the chunk did, which parseEntry rejects, so scanning to the end is what finds it. */
-function lastEntryIn(chunk: string): Entry | null {
-  const entries = entriesIn(chunk);
-  return entries.length ? entries[entries.length - 1] : null;
+/**
+ * The tail chunk, folded in BOTH directions, because the two questions it answers want opposite
+ * ends of it. `at` must be the LAST timestamp in the file, since that is when the session ended.
+ * The branch and the model are wanted from the first record that states one, exactly as in the
+ * head, so that a tail whose final records are bare tool results still answers them. One fold
+ * cannot do both, so this does two over an already sliced 64KB string.
+ */
+function tailFacts(chunk: string): TranscriptFacts {
+  const lines = chunk.split('\n');
+  const forwards = foldFacts(lines);
+  const backwards = foldFacts([...lines].reverse());
+  return { ...forwards, at: backwards.at };
 }
