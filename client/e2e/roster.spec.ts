@@ -49,7 +49,7 @@ test('the filter narrows the roster', async ({ page }) => {
   await expect(page.locator('.roster-empty')).toContainText('No agent matches');
 });
 
-test('N travels to an agent needing you without opening anything', async ({ page }) => {
+test('N travels to an agent needing you without going through the roster, and opens its panel on arrival', async ({ page }) => {
   await ready(page);
   await page.evaluate(() => (window as any).__app.net.send({ type: 'agent:watch', agentId: 'sess1', watch: true }));
   await expect(page.locator('[data-attention]')).toContainText('1');
@@ -62,11 +62,12 @@ test('N travels to an agent needing you without opening anything', async ({ page
     const p = await position(page);
     return Math.round(Math.hypot(p.x - before.x, p.y - before.y));
   }, { timeout: 5000 }).toBeGreaterThan(20);
+  await expect(page.locator('#panel h4')).toContainText('fixture-agent');
 });
 
 // The world holds still while you type. This is the live check that the two new keys obey the same
 // rule every other key already does.
-test('slash and n typed into a form do not drive the world', async ({ page }) => {
+test('slash and n typed into a form do not drive the world, but the same slash opens the roster the moment focus leaves the field', async ({ page }) => {
   await ready(page);
   await page.locator('[data-launch]').click();
   const cwd = page.locator('#launch-panel [name=cwd]');
@@ -78,4 +79,11 @@ test('slash and n typed into a form do not drive the world', async ({ page }) =>
 
   await expect(page.locator('.roster-panel')).toHaveCount(0);
   expect(await position(page)).toEqual(before);
+
+  // An absence check alone cannot tell a suppressed key from an unbound one. Taking focus off the
+  // field and pressing the exact same key proves it is live: the guard is what stopped it above,
+  // not a missing binding.
+  await cwd.evaluate((el) => (el as HTMLElement).blur());
+  await tap(page, '/');
+  await expect(page.locator('.roster-panel')).toHaveCount(1);
 });

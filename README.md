@@ -51,10 +51,11 @@ rest there for a moment first, and never fires over the top bar, the detail pane
 or the minimap: in a window, unlike a fullscreen game, the canvas edge is also the way to the tab
 strip and the dock, so a pointer merely passing through must not drag the camera with it. Right
 click is left alone, for the browser's own context menu. `/` opens the roster with its filter
-focused, `N` travels to the next agent needing you without opening anything, and clicking a row in
-the roster walks the avatar to that agent and opens its panel once it arrives. Movement and those
-shortcuts are ignored while a text field has focus, so typing a prompt or a message never walks the
-avatar or opens a panel, and arrow keys move the caret.
+focused, `N` travels to the next agent needing you without going through the roster first, and like
+any other travel it opens that agent's panel once it arrives; clicking a row in the roster does the
+same walk and the same arrival open. Movement and those shortcuts are ignored while a text field has
+focus, so typing a prompt or a message never walks the avatar or opens a panel, and arrow keys move
+the caret.
 
 Production: `npm run build` then `AGENT_WORLD_ENV=production npm start --workspace server` serves the
 built client at http://127.0.0.1:4310. The mode is that variable and nothing else: it defaults to
