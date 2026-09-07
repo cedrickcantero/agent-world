@@ -35,14 +35,46 @@ export class EventLog {
     let text = '';
     try {
       text = await readFile(this.path, 'utf8');
-    } catch {
+    } catch (e) {
       this.state = { events: [], read: new Set() };
       this.lines = 0;
+      // ENOENT is the ordinary first run and says nothing. Anything else failing to read an
+      // EXISTING log (permission denied, a directory sitting where the file should be, disk
+      // trouble) is a real problem: silently treating it the same as "no history yet" leaves the
+      // user staring at an empty history with no idea why. Warned through the same flag write()
+      // uses, so a run that hits both a bad load and a bad write only ever says so once.
+      if ((e as NodeJS.ErrnoException)?.code !== 'ENOENT' && !this.warned) {
+        this.warned = true;
+        this.warn(`agent-world: could not read the event log, starting empty: ${e instanceof Error ? e.message : String(e)}`);
+      }
       return;
     }
     const lines = text.split('\n').filter((l) => l.trim());
     this.lines = lines.length;
     this.state = foldLog(lines);
+
+    // foldLog() only drops a half written final line IN MEMORY. If the file on disk still ends
+    // with that fragment, the next append writes its JSON straight after it with no newline in
+    // between, fusing the fragment and the fresh event into one line nobody can parse. That fused
+    // line then fails to parse on the NEXT load and is dropped whole, so a crash would end up
+    // costing not just the originally truncated event but also the clean one appended after
+    // recovery, defeating the guarantee that a torn line loses only itself. Rewriting here, once,
+    // before anything else can be appended after the torn tail, is what keeps that guarantee true.
+    // Cheap enough not to worry about: this only runs once per load, and only after an unclean
+    // shutdown left the file without a trailing newline.
+    if (text.length > 0 && !text.endsWith('\n')) {
+      try {
+        await this.writeLines(this.state.events, this.state.read);
+      } catch (e) {
+        // Best effort, same as every other write here: the in-memory state folded above is
+        // already correct regardless, so a failed repair costs a future crash the same
+        // protection this one would have had, not anything about THIS run.
+        if (!this.warned) {
+          this.warned = true;
+          this.warn(`agent-world: could not repair a torn last line in the event log: ${e instanceof Error ? e.message : String(e)}`);
+        }
+      }
+    }
   }
 
   async append(event: WorldEvent): Promise<void> {
@@ -83,13 +115,30 @@ export class EventLog {
     // compact() only ages events out, and a burst of activity that all lands inside the retention
     // window (the common case for this test's fixed clock, and for any quiet period without a
     // thirty day gap) leaves it untouched. The file still has to stop growing, so once age based
-    // compaction is done, cap what remains to the most recent LOG_MAX_LINES events and drop the
-    // read markers that no longer point at a surviving event, same as compact() already does.
-    const events = compacted.events.length > LOG_MAX_LINES
-      ? compacted.events.slice(compacted.events.length - LOG_MAX_LINES)
+    // compaction is done, cap what remains to the most recent events.
+    //
+    // The cap has to leave room for the read markers that ride along on top, or the body written
+    // below is LOG_MAX_LINES events PLUS however many markers survived, which is over the line
+    // count threshold again the instant this rewrite finishes. shouldCompact only looks at the
+    // line count, so it would come back true immediately and every single append after this one
+    // would pay for another full file rewrite, for the rest of the run, instead of the plain one
+    // line append this is supposed to make cheap again. Reserving read.size worth of room up front
+    // is what keeps the body (events + markers) at or under LOG_MAX_LINES, same as the cap alone
+    // used to when nothing was ever marked read.
+    const cap = Math.max(0, LOG_MAX_LINES - compacted.read.size);
+    const events = compacted.events.length > cap
+      ? compacted.events.slice(compacted.events.length - cap)
       : compacted.events;
     const alive = new Set(events.map((e) => e.id));
     const read = new Set([...compacted.read].filter((id) => alive.has(id)));
+    await this.writeLines(events, read);
+  }
+
+  /** Writes events and read markers as the file's whole new content, atomically (temp sibling
+   *  then rename), and updates the line count to match what was actually written. Shared by the
+   *  compacting rewrite and by load()'s self heal of a torn final line, which needs the exact same
+   *  atomic swap but from the freshly folded state rather than a compacted one. */
+  private async writeLines(events: WorldEvent[], read: Set<string>): Promise<void> {
     const body = [
       ...events.map((e) => JSON.stringify(e)),
       ...[...read].map((id) => JSON.stringify({ read: id, at: this.now() })),
