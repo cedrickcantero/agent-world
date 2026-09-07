@@ -38,6 +38,18 @@ describe('summarize', () => {
     expect(s.gitBranch).toBe('staging');
   });
 
+  // Per field, not per entry. A head whose first assistant entry carries only a model must still
+  // find the branch the next one states.
+  it('takes model and branch from different assistant entries when it has to', () => {
+    const head: Entry[] = [
+      assistant({ model: 'claude-opus-5', gitBranch: undefined }),
+      assistant({ model: undefined, gitBranch: 'staging' }),
+    ];
+    const s = summarize('s1', head, null, file);
+    expect(s.model).toBe('claude-opus-5');
+    expect(s.gitBranch).toBe('staging');
+  });
+
   it('takes endedAt from the last entry when it has one', () => {
     const s = summarize('s1', [user()], user({ at: T0 + 90_000 }), file);
     expect(s.endedAt).toBe(T0 + 90_000);
