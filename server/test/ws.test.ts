@@ -11,6 +11,8 @@ import type { AgentController } from '../src/control/types.js';
 import { WorldStore } from '../src/world.js';
 import { startServer, shQuote } from '../src/ws.js';
 import { SessionIndex } from '../src/history/indexer.js';
+import { makeClaudeHome, writeSession } from './fixtures/claudeHome.js';
+import * as L from './fixtures/lines.js';
 
 class FakeAgents extends EventEmitter { parseFailures = 0; list: Agent[] = []; agents() { return this.list; } }
 class FakeVault extends EventEmitter {
@@ -342,5 +344,65 @@ describe('startServer dev origin trust', () => {
     });
     expect(await post(`http://127.0.0.1:${port}`)).toBe(200);
     expect(await post('http://localhost:5173')).toBe(403);
+  });
+});
+
+// The history index reaches the client through exactly one message, and it shipped with no test at
+// all. Three properties, all of them deliberate: the index can be a thousand summaries, so it goes
+// only to the socket that asked and is never broadcast; and asking for it is a READ, so unlike the
+// five control messages it must work with no token, which is also what keeps the Playwright
+// fixture client and these suites able to ask for it.
+describe('startServer history:sessions', () => {
+  async function bootWithHistory() {
+    const home = await makeClaudeHome();
+    await writeSession(home, '/Users/me/Workspace/warehouse-tools', 's1', [L.customTitle, L.userPrompt, L.assistantText], Date.parse('2026-09-02T01:33:00.000Z'));
+    const cacheDir = await mkdtemp(join(tmpdir(), 'aw-ws-index-'));
+    const index = new SessionIndex({ claudeHome: home, cachePath: join(cacheDir, 'index.json') });
+    await index.refresh();
+    const a = new FakeAgents();
+    const v = new FakeVault();
+    const store = new WorldStore(a as any, v as any);
+    server = await startServer({ port: 0 } as Config, store, v as any, stubController(), index);
+    return server.port;
+  }
+
+  async function openWs(port: number) {
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
+    const nextMessage = messageQueue(ws);
+    await new Promise<void>((resolve, reject) => { ws.once('open', () => resolve()); ws.once('error', reject); });
+    expect((await nextMessage()).type).toBe('snapshot');
+    return { ws, nextMessage };
+  }
+
+  it('answers the asking socket with the index, and carries no token requirement', async () => {
+    const port = await bootWithHistory();
+    const { ws, nextMessage } = await openWs(port);
+    // No token on purpose: this is the read-only half of the socket.
+    ws.send(JSON.stringify({ type: 'history:sessions' }));
+    const reply = await nextMessage();
+    expect(reply.type).toBe('history:sessions');
+    expect(reply.unreadable).toBe(0);
+    expect(reply.sessions.map((s: any) => s.sessionId)).toEqual(['s1']);
+    expect(reply.sessions[0].title).toBe('Host console rebuild');
+    ws.close();
+  });
+
+  it('never broadcasts the index to the other clients', async () => {
+    const port = await bootWithHistory();
+    const asking = await openWs(port);
+    const other = await openWs(port);
+
+    asking.ws.send(JSON.stringify({ type: 'history:sessions' }));
+    expect((await asking.nextMessage()).type).toBe('history:sessions');
+
+    // The other socket's next message is its OWN reply, which can only arrive after the history
+    // reply was already dispatched. If the index had been broadcast, this would be it instead.
+    other.ws.send(JSON.stringify({ type: 'note:get', id: 'x' }));
+    const next = await other.nextMessage();
+    expect(next.type).toBe('error');
+    expect(next.message).toContain('x');
+
+    asking.ws.close();
+    other.ws.close();
   });
 });
