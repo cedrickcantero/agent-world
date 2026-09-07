@@ -37,6 +37,9 @@ export function agoLabel(at: number, now: number): string {
  */
 export class RosterPanel {
   private el: HTMLDivElement | null = null;
+  // The rows live in a div of their own, separate from the filter input above them. render() only
+  // ever touches this element's innerHTML, so the input above it is never torn down and rebuilt.
+  private list: HTMLDivElement | null = null;
   private off: (() => void) | null = null;
   private query = '';
   private needyOnly = false;
@@ -63,20 +66,34 @@ export class RosterPanel {
     this.off = null;
     this.el?.remove();
     this.el = null;
+    this.list = null;
     this.query = '';
   }
 
   private openPanel(): void {
     this.el = document.createElement('div');
     this.el.className = 'roster-panel';
+    // Built once here and never touched by render(): a version of this class used to rebuild the
+    // input from a template string on every keystroke, which replaced the live element and threw
+    // away focus after the first character. Creating it once and only ever writing to the sibling
+    // list div below keeps the same <input> alive for the life of the panel, so the browser's own
+    // focus and caret state just stay put. Do not fold this back into the innerHTML template.
+    const input = document.createElement('input');
+    input.className = 'roster-filter';
+    input.type = 'text';
+    input.placeholder = 'filter agents';
+    this.el.appendChild(input);
+    this.list = document.createElement('div');
+    this.list.className = 'roster-list';
+    this.el.appendChild(this.list);
     this.root.appendChild(this.el);
     // Re-rendered on every store change while open, so a row arriving behind an open panel shows
     // up rather than waiting for the next open.
     this.off = this.events.on(() => this.render());
     this.el.addEventListener('input', (ev) => {
-      const input = ev.target as HTMLInputElement;
-      if (!input.classList.contains('roster-filter')) return;
-      this.query = input.value;
+      const target = ev.target as HTMLInputElement;
+      if (!target.classList.contains('roster-filter')) return;
+      this.query = target.value;
       this.render();
     });
     this.el.addEventListener('click', (ev) => this.onClick(ev));
@@ -97,7 +114,7 @@ export class RosterPanel {
   }
 
   private render(): void {
-    if (!this.el) return;
+    if (!this.el || !this.list) return;
     const roster = rankAgents(this.getAgents(), this.events.all(), this.query);
     const others = this.needyOnly ? [] : roster.others;
     const now = this.now();
@@ -107,13 +124,10 @@ export class RosterPanel {
       : roster.needy.map((row) => this.needyRow(row.event, !!row.agent, now)).join('')
         + others.map((a) => this.agentRow(a)).join('');
 
-    // The filter input is rebuilt with the rest, then its value and caret are restored below:
-    // keeping a live element across renders would mean diffing, and this list is at most a few
-    // dozen rows redrawn on a keystroke.
-    const caret = this.filter?.selectionStart ?? null;
-    this.el.innerHTML = `<input class="roster-filter" type="text" placeholder="filter agents" value="${esc(this.query)}">${body}`;
-    const input = this.filter;
-    if (input && caret !== null) input.setSelectionRange(caret, caret);
+    // Only the rows go through innerHTML here. The filter input lives outside this element (see
+    // openPanel), so a render never destroys it, and there is nothing left to save or restore a
+    // caret position for.
+    this.list.innerHTML = body;
   }
 
   private needyRow(e: WorldEvent, live: boolean, now: number): string {

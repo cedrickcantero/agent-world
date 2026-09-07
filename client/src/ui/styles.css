@@ -106,6 +106,8 @@ html, body { margin: 0; height: 100%; background: #07080c; color: #cfd3dc; font-
 .roster-row.dead { opacity: 0.45; }
 .roster-row.dead:hover { background: none; }
 .roster-row.other .when { text-transform: lowercase; }
+/* The rows live in their own element so a render never touches the filter input above them. */
+.roster-list { display: block; }
 #panel { position: absolute; right: 0; top: 36px; bottom: 0; width: 320px; background: #0d0f16f2; border-left: 1px solid #1d2230; font-size: 12px; overflow-y: auto; display: flex; flex-direction: column; }
 #panel[hidden] { display: none; }
 #panel header { display: flex; align-items: baseline; justify-content: space-between; padding: 10px 12px 4px; }

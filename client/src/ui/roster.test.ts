@@ -25,7 +25,7 @@ function harness(agents: Agent[] = []) {
   const events = new EventStore();
   const onTravel = vi.fn();
   const panel = new RosterPanel(root, events, () => agents, onTravel);
-  return { root, events, onTravel, panel, setAgents: (next: Agent[]) => { agents = next; } };
+  return { root, events, onTravel, panel };
 }
 
 describe('describeEvent', () => {
@@ -136,5 +136,22 @@ describe('RosterPanel', () => {
     expect(root.querySelectorAll('.roster-row.needy')).toHaveLength(0);
     events.add(event({ agentId: 'a1' }));
     expect(root.querySelectorAll('.roster-row.needy')).toHaveLength(1);
+  });
+
+  // The bug this guards: rebuilding the input on every render destroyed its focus, so you got one
+  // character in and then the field went dead. Two sequential keystrokes is the smallest case that
+  // shows it, and a one-shot value assignment does not.
+  it('keeps focus and the typed value across keystrokes', () => {
+    const { root, panel } = harness([agent({ id: 'a1', name: 'pickle-99' })]);
+    panel.toggle();
+    const input = root.querySelector('.roster-filter') as HTMLInputElement;
+    input.focus();
+    for (const value of ['p', 'pi']) {
+      input.value = value;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      expect(document.activeElement).toBe(input);
+      expect(input.value).toBe(value);
+    }
+    expect(root.querySelectorAll('.roster-row')).toHaveLength(1);
   });
 });

@@ -14,7 +14,7 @@ export function resolveProjectFilter(selected: string | null, projects: readonly
 // since the attention queue landed, nothing read either field, and no [data-approvals] element
 // exists to click. Permission prompts are still answered in the agent panel exactly as before.
 export interface TopBarApprovals {
-  // Wired to AttentionPanel.toggle() by the caller that owns one. Optional, and a no-op when
+  // Wired to RosterPanel.toggle() by the caller that owns one. Optional, and a no-op when
   // absent, so a TopBar built without a queue (as in most of the tests above) never crashes.
   onToggleAttention?: () => void;
   // Read on every render rather than captured once, because the Chime's mute flag can change
