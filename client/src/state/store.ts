@@ -40,6 +40,12 @@ export class Store {
   // is redundant with the diff below; the diff alone cannot tell "the server told me" apart from
   // "the user clicked something", and only the flag can.
   private suppressReadEcho = false;
+  // Reads that could not be handed to the server because the socket was down, held for the next
+  // connection. Without this they were lost outright and nothing ever retried: send() drops a
+  // message when the socket is not open, and reportNewlyRead below advances lastReadIds whether or
+  // not anything went out, so the diff never saw them again. Clearing three rows while the page
+  // said "reconnecting" therefore looked right until the next refresh brought all three back.
+  private pendingReads = new Set<string>();
 
   constructor(private send?: Sender) {
     // One subscription, covering all three ways an id can become read (markRead, markAllRead,
@@ -59,10 +65,32 @@ export class Store {
   // again on the very next real local read and get sent even though the server already knows.
   private reportNewlyRead(): void {
     const current = new Set(this.events.all().filter((e) => this.events.isRead(e.id)).map((e) => e.id));
-    if (!this.suppressReadEcho && this.send) {
-      for (const id of current) if (!this.lastReadIds.has(id)) this.send.send({ type: 'event:read', id });
+    if (!this.suppressReadEcho) {
+      for (const id of current) if (!this.lastReadIds.has(id)) this.reportRead(id);
     }
     this.lastReadIds = current;
+  }
+
+  /** Sends one read, or holds it until there is a connection to send it over. */
+  private reportRead(id: string): void {
+    if (!this.send || !this.connected) { this.pendingReads.add(id); return; }
+    this.send.send({ type: 'event:read', id });
+  }
+
+  /**
+   * Sends every read that was made while the socket was down.
+   *
+   * Called by wsClient once the control token for the NEW connection has been fetched, rather than
+   * on the connection event itself. event:read is a control message, and a server that restarted
+   * has a new token: flushing at connect time would sign these with the previous run's secret and
+   * the server would refuse every one of them, which is the same lost read in a louder costume.
+   * Anything that still cannot be sent stays held.
+   */
+  flushPendingReads(): void {
+    if (!this.pendingReads.size) return;
+    const held = [...this.pendingReads];
+    this.pendingReads.clear();
+    for (const id of held) this.reportRead(id);
   }
 
   agent(id: string) { return this.state.agents.find((a) => a.id === id); }
@@ -138,8 +166,14 @@ export class Store {
       // store.test.ts).
       case 'event:read':
         this.suppressReadEcho = true;
-        for (const id of msg.ids) this.events.markRead(id);
-        this.suppressReadEcho = false;
+        // try/finally, not a plain pair of assignments: markRead notifies every EventStore
+        // listener, any one of which may throw, and a guard left stuck on would mean no local read
+        // is ever reported to the server again for the life of the page.
+        try {
+          for (const id of msg.ids) this.events.markRead(id);
+        } finally {
+          this.suppressReadEcho = false;
+        }
         break;
       // Forwarded, not stored: whether a send got through belongs to the box the user typed into,
       // which is the panel's business and never part of WorldState.

@@ -154,8 +154,45 @@ describe('Store', () => {
   it('tells the server when something is marked read', () => {
     const sent: ClientMessage[] = [];
     const s = new Store({ send: (m) => sent.push(m) });
+    s.setConnected(true);
     s.apply({ type: 'event', event: worldEvent({ id: 'a' }) });
     s.events.markRead('a');
+    expect(sent).toEqual([{ type: 'event:read', id: 'a' }]);
+  });
+
+  // The defect: wsClient drops a message when the socket is not open, and reportNewlyRead advances
+  // its snapshot of what is read whether or not anything went out, so a read made during a
+  // reconnect gap was lost and nothing ever retried it. The page still looked right, because the
+  // local store had it and the echo guard guaranteed it would never be sent, and a refresh brought
+  // the row back.
+  it('holds a read made while the socket is down and sends it on the next flush', () => {
+    const sent: ClientMessage[] = [];
+    const s = new Store({ send: (m) => sent.push(m) });
+    s.apply({ type: 'event', event: worldEvent({ id: 'a' }) });
+    s.apply({ type: 'event', event: worldEvent({ id: 'b' }) });
+
+    s.events.markRead('a');
+    s.events.markRead('b');
+    expect(sent).toEqual([]);
+
+    s.setConnected(true);
+    s.flushPendingReads();
+    expect(sent).toEqual([{ type: 'event:read', id: 'a' }, { type: 'event:read', id: 'b' }]);
+  });
+
+  it('keeps holding a read that still cannot be sent, and never sends it twice', () => {
+    const sent: ClientMessage[] = [];
+    const s = new Store({ send: (m) => sent.push(m) });
+    s.apply({ type: 'event', event: worldEvent({ id: 'a' }) });
+    s.events.markRead('a');
+
+    // A flush while still down changes nothing and loses nothing.
+    s.flushPendingReads();
+    expect(sent).toEqual([]);
+
+    s.setConnected(true);
+    s.flushPendingReads();
+    s.flushPendingReads();
     expect(sent).toEqual([{ type: 'event:read', id: 'a' }]);
   });
 
@@ -167,6 +204,23 @@ describe('Store', () => {
     s.apply({ type: 'event', event: worldEvent({ id: 'a' }) });
     s.apply({ type: 'event:read', ids: ['a'] });
     expect(sent).toEqual([]);
+  });
+
+  // suppressReadEcho used to be set and cleared around the loop with no try/finally, so a listener
+  // that threw left it stuck on and no local read was ever reported again for the life of the page.
+  it('does not wedge the echo guard when a listener throws', () => {
+    const sent: ClientMessage[] = [];
+    const s = new Store({ send: (m) => sent.push(m) });
+    s.setConnected(true);
+    s.apply({ type: 'event', event: worldEvent({ id: 'a' }) });
+    s.apply({ type: 'event', event: worldEvent({ id: 'b' }) });
+
+    let boom = true;
+    s.events.on(() => { if (boom) { boom = false; throw new Error('a listener blew up'); } });
+    expect(() => s.apply({ type: 'event:read', ids: ['a'] })).toThrow('a listener blew up');
+
+    s.events.markRead('b');
+    expect(sent).toEqual([{ type: 'event:read', id: 'b' }]);
   });
 
   it('works with no sender at all', () => {

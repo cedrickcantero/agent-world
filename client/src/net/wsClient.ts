@@ -15,7 +15,12 @@ export function connect(store: Store, url = `${location.protocol === 'https:' ? 
     ws.onopen = () => {
       delay = 500;
       store.setConnected(true);
-      void fetchControlToken().then((t) => { token = t; });
+      // The flush of reads made while the socket was down waits for the token, and does not ride
+      // on setConnected above: event:read is a control message, and a server that restarted (the
+      // ordinary reason for a reconnect gap long enough to read something in) has a new token, so
+      // anything flushed before this resolves would be signed with the dead run's secret and
+      // refused one by one. Held reads are worth nothing if they arrive unsigned.
+      void fetchControlToken().then((t) => { token = t; store.flushPendingReads(); });
     };
     ws.onmessage = (ev) => { try { store.apply(JSON.parse(ev.data) as ServerMessage); } catch (e) { console.error('bad message', e); } };
     ws.onclose = () => {
