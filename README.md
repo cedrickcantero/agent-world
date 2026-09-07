@@ -50,8 +50,11 @@ holding the pointer against an edge of the window pans that way. Edge pan waits 
 rest there for a moment first, and never fires over the top bar, the detail panel, the launch modal
 or the minimap: in a window, unlike a fullscreen game, the canvas edge is also the way to the tab
 strip and the dock, so a pointer merely passing through must not drag the camera with it. Right
-click is left alone, for the browser's own context menu. Movement and those shortcuts are ignored while a text field has focus, so typing a
-prompt or a message never walks the avatar or opens a panel, and arrow keys move the caret.
+click is left alone, for the browser's own context menu. `/` opens the roster with its filter
+focused, `N` travels to the next agent needing you without opening anything, and clicking a row in
+the roster walks the avatar to that agent and opens its panel once it arrives. Movement and those
+shortcuts are ignored while a text field has focus, so typing a prompt or a message never walks the
+avatar or opens a panel, and arrow keys move the caret.
 
 Production: `npm run build` then `AGENT_WORLD_ENV=production npm start --workspace server` serves the
 built client at http://127.0.0.1:4310. The mode is that variable and nothing else: it defaults to
@@ -212,6 +215,26 @@ without a control token, since describing yourself is not an action on an agent.
 `NOTIFY=0` turns the `osascript` channel off entirely, for a machine where it is unwelcome or
 unavailable; it does not touch the in-app queue, the marker or the browser notification path, which
 answer to presence alone.
+
+## The roster
+
+`/` opens the roster, a panel of every agent split into two sections: agents with an unread event,
+pinned at the top and sorted newest first, then every other live agent below. A row in the first
+section never disappears the moment you click it or a permission resolves, unlike the old attention
+queue it replaced, so the agent you just acted on is still there a minute later when you go looking
+for it again, and clicking the pill opens the roster showing only that first section. The filter
+input above the list is focused as soon as the roster opens, so typing narrows both sections at once
+by a case insensitive substring match against whatever a person would actually type: an agent's
+name, its project, and its working directory; a row for an event whose agent has already left the
+world has no agent to read those from, so it matches on the name and project the event itself
+carried instead. `N` skips the roster entirely and walks the avatar straight to the next agent that
+still has an unread event, cycling through them one at a time rather than sending you back to the
+same one twice in a row.
+
+Clicking a row walks the avatar there and opens that agent's panel once it arrives, which is also
+what reads the row's event and clears it from the pill's count. A row for an agent that has left
+reads `has left` rather than what it last needed, and clicking it only marks that event read: there
+is nowhere left to walk to, so travel is skipped rather than sending the avatar to an empty tile.
 
 ## Projects on the floor
 
