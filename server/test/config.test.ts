@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { mkdtemp, mkdir, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { tmpdir, homedir } from 'node:os';
 import { join } from 'node:path';
 import { loadConfig, type Config } from '../src/config.js';
 
@@ -71,6 +71,18 @@ describe('loadConfig SOCKET_HALF_CLOSE_MS', () => {
   });
   it('falls back to the default for a non-numeric value', () => {
     expect(loadConfig({ SOCKET_HALF_CLOSE_MS: 'soon' } as NodeJS.ProcessEnv).socketHalfCloseMs).toBe(150);
+  });
+});
+
+describe('DATA_DIR', () => {
+  it('defaults to a directory of its own under home', () => {
+    expect(loadConfig({}).dataDir).toBe(join(homedir(), '.agent-world'));
+  });
+
+  // Its own directory, never inside CLAUDE_HOME: that belongs to Claude Code, and this is the first
+  // persistent state this server has ever written.
+  it('is overridden by DATA_DIR', () => {
+    expect(loadConfig({ DATA_DIR: '/tmp/aw' }).dataDir).toBe('/tmp/aw');
   });
 });
 

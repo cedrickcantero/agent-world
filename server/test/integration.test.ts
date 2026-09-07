@@ -8,6 +8,7 @@ import { AgentTracker } from '../src/claude/agentTracker.js';
 import { VaultTracker } from '../src/vault/vaultTracker.js';
 import { WorldStore } from '../src/world.js';
 import { startServer } from '../src/ws.js';
+import { SessionIndex } from '../src/history/indexer.js';
 import type { Config } from '../src/config.js';
 import type { AgentController } from '../src/control/types.js';
 import * as L from './fixtures/lines.js';
@@ -57,7 +58,10 @@ describe('server integration', () => {
     await agents.poll();
     const store = new WorldStore(agents, vault);
     const cfg = { port: 0, clientDist: undefined } as Config;
-    const server = await startServer(cfg, store, vault, stubController()); cleanup.push(() => server.close());
+    // Never refreshed: this suite exercises snapshot/delta/note:get, not the history index, so an
+    // instance that always reports zero sessions is enough to satisfy startServer's signature.
+    const sessionIndex = new SessionIndex({ claudeHome: home, cachePath: join(home, 'index.json') });
+    const server = await startServer(cfg, store, vault, stubController(), sessionIndex); cleanup.push(() => server.close());
 
     const ws = new WebSocket(`ws://127.0.0.1:${server.port}/ws`);
     cleanup.push(async () => { ws.close(); });

@@ -16,6 +16,7 @@ import { CONTROL_MESSAGE_TYPES, type ClientMessage, type ServerMessage, type Wor
 import { allowedOrigins, isLoopbackHost, type Config } from './config.js';
 import type { WorldStore } from './world.js';
 import type { VaultTracker } from './vault/vaultTracker.js';
+import type { SessionIndex } from './history/indexer.js';
 import { SendFailure, type AgentController } from './control/types.js';
 import { writeOwned, readOwned } from './control/owned.js';
 
@@ -92,7 +93,7 @@ async function openTerminalFor(cwd: string, sessionId: string): Promise<void> {
   setTimeout(() => { unlink(scriptPath).catch(() => {}); }, SCRIPT_CLEANUP_DELAY_MS).unref();
 }
 
-export async function startServer(cfg: Config, store: WorldStore, vault: VaultTracker, controller: AgentController) {
+export async function startServer(cfg: Config, store: WorldStore, vault: VaultTracker, controller: AgentController, sessionIndex: SessionIndex) {
   const app = Fastify({ logger: false });
   await app.register(websocket);
 
@@ -274,6 +275,13 @@ export async function startServer(cfg: Config, store: WorldStore, vault: VaultTr
         if (msg.type === 'agent:permission') {
           controller.respondToPermission(msg.agentId, msg.requestId, msg.decision);
           return;
+        }
+        if (msg.type === 'history:sessions') {
+          return send(socket, {
+            type: 'history:sessions',
+            sessions: sessionIndex.sessions(),
+            parseFailures: sessionIndex.parseFailures,
+          });
         }
         if (msg.type === 'agent:openTerminal') {
           const agent = store.snapshot().agents.find((a) => a.id === msg.agentId);

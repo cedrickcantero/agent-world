@@ -5,7 +5,9 @@ import { discoverProjects } from './projects.js';
 import { VaultTracker } from './vault/vaultTracker.js';
 import { WorldStore } from './world.js';
 import { startServer } from './ws.js';
+import { SessionIndex } from './history/indexer.js';
 import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { SdkAdapter, type QueryFn } from './control/sdkAdapter.js';
 import { SocketAdapter } from './control/socketAdapter.js';
@@ -30,6 +32,12 @@ async function main() {
     console.error(`agent-world: CLAUDE_HOME not found at ${cfg.claudeHome}`);
     process.exit(1);
   }
+
+  const sessionIndex = new SessionIndex({ claudeHome: cfg.claudeHome, cachePath: join(cfg.dataDir, 'index.json') });
+  // Deliberately not awaited: the first scan of a thousand transcripts is slower than everything
+  // else in startup put together, and the world is useful before the history is.
+  void sessionIndex.refresh();
+
   const vaults = await discoverVaults(cfg.obsidianRegistry, cfg.vaultDirs);
   if (vaults.length === 0) {
     console.error('agent-world: no Obsidian vaults found. Set VAULT_DIRS=/path/a:/path/b or open a vault in Obsidian once.');
@@ -115,7 +123,7 @@ async function main() {
   // desk only after the server restarts.
   const projects = await discoverProjects(cfg.projectDirs);
   const store = new WorldStore(agents, vault, projects);
-  const server = await startServer(cfg, store, vault, controller);
+  const server = await startServer(cfg, store, vault, controller, sessionIndex);
   broadcast = server.broadcast;
 
   const policy = new InterruptPolicy({ osascript: cfg.notify });
@@ -132,10 +140,18 @@ async function main() {
   console.log(`agent-world server on http://127.0.0.1:${server.port}  vaults: ${vaults.map((v) => v.name).join(', ')}`);
 
   let polling = false;
+  let indexing = false;
   const timer = setInterval(async () => {
-    if (polling) return;
-    polling = true;
-    try { await agents.poll(); } catch (e) { console.error('poll failed', e); } finally { polling = false; }
+    if (!polling) {
+      polling = true;
+      try { await agents.poll(); } catch (e) { console.error('poll failed', e); } finally { polling = false; }
+    }
+    if (!indexing) {
+      indexing = true;
+      // Not awaited here either: a rescan can run longer than pollMs, and blocking the agent poll
+      // on it would make agent presence lag behind a slow transcript scan.
+      sessionIndex.refresh().catch((e) => console.error('history refresh failed', e)).finally(() => { indexing = false; });
+    }
   }, cfg.pollMs);
 
   // Each step runs even if an earlier one throws, so e.g. a stuck agent stream cannot prevent the

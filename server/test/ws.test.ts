@@ -10,6 +10,7 @@ import type { Config } from '../src/config.js';
 import type { AgentController } from '../src/control/types.js';
 import { WorldStore } from '../src/world.js';
 import { startServer, shQuote } from '../src/ws.js';
+import { SessionIndex } from '../src/history/indexer.js';
 
 class FakeAgents extends EventEmitter { parseFailures = 0; list: Agent[] = []; agents() { return this.list; } }
 class FakeVault extends EventEmitter {
@@ -29,6 +30,10 @@ const stubController = (): AgentController => ({
   stop: vi.fn(async () => {}),
   stopAll: vi.fn(async () => {}),
 });
+
+// Never refreshed: this suite exercises ws.ts's own behavior, not the history index, so an
+// instance that always reports zero sessions is enough to satisfy startServer's signature.
+const stubSessionIndex = () => new SessionIndex({ claudeHome: '/dev/null', cachePath: '/dev/null/index.json' });
 
 let server: { close(): Promise<void>; port: number; controlToken: string } | null = null;
 afterEach(async () => { await server?.close(); server = null; });
@@ -51,7 +56,7 @@ describe('startServer /ws', () => {
     const a = new FakeAgents();
     const v = new FakeVault();
     const store = new WorldStore(a as any, v as any);
-    server = await startServer({ port: 0 } as Config, store, v as any, stubController());
+    server = await startServer({ port: 0 } as Config, store, v as any, stubController(), stubSessionIndex());
 
     const ws = new WebSocket(`ws://127.0.0.1:${server.port}/ws`);
     const nextMessage = messageQueue(ws);
@@ -93,7 +98,7 @@ describe('startServer /ws origin and host checks', () => {
     const a = new FakeAgents();
     const v = new FakeVault();
     const store = new WorldStore(a as any, v as any);
-    server = await startServer({ port: 0 } as Config, store, v as any, stubController());
+    server = await startServer({ port: 0 } as Config, store, v as any, stubController(), stubSessionIndex());
     return server.port;
   }
 
@@ -186,7 +191,7 @@ describe('startServer control-message secret', () => {
     const v = new FakeVault();
     const store = new WorldStore(a as any, v as any);
     const controller = stubController();
-    server = await startServer({ port: 0, ...over } as Config, store, v as any, controller);
+    server = await startServer({ port: 0, ...over } as Config, store, v as any, controller, stubSessionIndex());
     return { port: server.port, token: (server as any).controlToken as string, controller };
   }
 
@@ -274,7 +279,7 @@ describe('startServer dev origin trust', () => {
     const a = new FakeAgents();
     const v = new FakeVault();
     const store = new WorldStore(a as any, v as any);
-    server = await startServer({ port: 0, mode: 'development', ...over } as Config, store, v as any, stubController());
+    server = await startServer({ port: 0, mode: 'development', ...over } as Config, store, v as any, stubController(), stubSessionIndex());
     return server.port;
   }
 
