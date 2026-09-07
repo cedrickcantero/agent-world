@@ -141,3 +141,60 @@ describe('TopBar: attention pill', () => {
     cleanup();
   });
 });
+
+describe('TopBar: mute button', () => {
+  const state = (agents: any[] = []): WorldState =>
+    ({ agents, notes: [], vaults: [], desks: [], cubicles: [], links: [], parseFailures: 0, map: { width: 51, height: 20, dividerX: 23 } });
+
+  function setup() {
+    const root = document.createElement('div');
+    document.body.appendChild(root);
+    const store = new Store();
+    const onToggleMute = vi.fn();
+    const isMuted = vi.fn(() => false);
+    const bar = new TopBar(root, store, () => {}, undefined, { onToggleMute, isMuted });
+    return { root, store, onToggleMute, isMuted, bar, cleanup: () => { bar.destroy(); root.remove(); } };
+  }
+
+  it('shows nothing while mute callbacks are not supplied', () => {
+    const root = document.createElement('div');
+    document.body.appendChild(root);
+    const store = new Store();
+    const bar = new TopBar(root, store, () => {});
+    store.apply({ type: 'snapshot', state: state() });
+    expect(root.querySelector('[data-mute]')).toBeNull();
+    bar.destroy();
+    root.remove();
+  });
+
+  it('shows the mute button when onToggleMute is supplied', () => {
+    const { root, store, cleanup } = setup();
+    store.apply({ type: 'snapshot', state: state() });
+    expect(root.querySelector('[data-mute]')).not.toBeNull();
+    cleanup();
+  });
+
+  it('shows "mute" when isMuted() returns false', () => {
+    const { root, store, isMuted, cleanup } = setup();
+    isMuted.mockReturnValue(false);
+    store.apply({ type: 'snapshot', state: state() });
+    expect(root.querySelector('[data-mute]')!.textContent).toBe('mute');
+    cleanup();
+  });
+
+  it('shows "unmute" when isMuted() returns true', () => {
+    const { root, store, isMuted, cleanup } = setup();
+    isMuted.mockReturnValue(true);
+    store.apply({ type: 'snapshot', state: state() });
+    expect(root.querySelector('[data-mute]')!.textContent).toBe('unmute');
+    cleanup();
+  });
+
+  it('calls onToggleMute exactly once when the mute button is clicked', () => {
+    const { root, store, onToggleMute, cleanup } = setup();
+    store.apply({ type: 'snapshot', state: state() });
+    (root.querySelector('[data-mute]') as HTMLButtonElement).dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    expect(onToggleMute).toHaveBeenCalledTimes(1);
+    cleanup();
+  });
+});
