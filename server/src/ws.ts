@@ -40,6 +40,35 @@ export function shQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
+/** What each connected client has told us about itself. Absent until the client reports. */
+export interface ClientPresence {
+  focused: boolean;
+  canNotify: boolean;
+}
+
+/**
+ * Picks the one client that should be asked to raise the browser notification for an event, or
+ * undefined when no connected client can raise one.
+ *
+ * It must be a client whose *own* presence says canNotify, not merely any client: the policy
+ * aggregates canNotify across every connection with .some(), so two tabs where only the second has
+ * notification permission still yield interrupt: 'client'. Handing the line to the first tab there
+ * would display nothing, and the osascript fallback has already been skipped on the strength of
+ * that same aggregate, so the notification would be lost with no trace.
+ *
+ * The first eligible client in insertion order is chosen, which is stable for as long as that
+ * connection lasts, and returning exactly one keeps the guarantee that two open tabs cannot both
+ * notify about the same event.
+ *
+ * Pure and generic over the client type so it can be tested without opening a socket.
+ */
+export function pickNotifier<T>(clients: Iterable<T>, presenceByClient: ReadonlyMap<T, ClientPresence>): T | undefined {
+  for (const c of clients) {
+    if (presenceByClient.get(c)?.canNotify) return c;
+  }
+  return undefined;
+}
+
 // How long the generated .command script is left on disk before cleanup is attempted. Terminal
 // reads the script when it opens the new window; this just has to outlast that, not the whole
 // session, since claude --resume itself has already started running from the shell it launched.
@@ -100,22 +129,28 @@ export async function startServer(cfg: Config, store: WorldStore, vault: VaultTr
   // Per-connection presence, so the policy can tell "nobody is here" from "a tab is open but
   // behind something else". A client that never reports is assumed unfocused and unable to notify,
   // which is the conservative reading: it sends the notification somewhere that definitely works.
-  const presenceByClient = new Map<WebSocket, { focused: boolean; canNotify: boolean }>();
-  const watched = new Set<string>();
+  const presenceByClient = new Map<WebSocket, ClientPresence>();
+  // Watches are held per connection rather than in one flat set, so closing a tab takes its watches
+  // with it. A single shared set could never be pruned on disconnect (nothing records who asked for
+  // an entry), and a closed tab's watches would keep raising desktop notifications for external
+  // agents until the server process exited.
+  const watchedByClient = new Map<WebSocket, Set<string>>();
   const presence = () => ({
     clients: clients.size,
     focused: [...presenceByClient.values()].some((p) => p.focused),
     canNotify: [...presenceByClient.values()].some((p) => p.canNotify),
   });
+  /** Whether any still-connected client has asked to be interrupted about this agent. */
+  const isWatched = (agentId: string) => [...watchedByClient.values()].some((s) => s.has(agentId));
 
   /**
    * Sends one event to every client, giving the interrupt line to at most one of them. Two open
    * tabs must not both raise a notification for the same event, and picking a single recipient
-   * here is the only place that can be guaranteed. The first client in insertion order is chosen,
-   * which is stable for as long as that connection lasts.
+   * here is the only place that can be guaranteed. Which one is pickNotifier's decision: it has to
+   * be a client that can actually display the thing.
    */
   const deliver = (event: WorldEvent, interruptText?: string) => {
-    const target = interruptText === undefined ? undefined : [...clients][0];
+    const target = interruptText === undefined ? undefined : pickNotifier(clients, presenceByClient);
     for (const c of clients) {
       send(c, { type: 'event', event: c === target ? { ...event, interrupt: interruptText } : event });
     }
@@ -154,7 +189,15 @@ export async function startServer(cfg: Config, store: WorldStore, vault: VaultTr
           return;
         }
         if (msg.type === 'agent:watch') {
-          if (msg.watch) watched.add(msg.agentId); else watched.delete(msg.agentId);
+          // Validated like agent:launch's fields beside it: agentId lands in a Set that is later
+          // compared against a real agent id, and an unvalidated non-string would sit there
+          // forever, matching nothing and never being removable by a well formed unwatch.
+          if (typeof msg.agentId !== 'string') {
+            return send(socket, { type: 'error', message: 'agentId must be a string' });
+          }
+          const mine = watchedByClient.get(socket) ?? new Set<string>();
+          if (msg.watch) mine.add(msg.agentId); else mine.delete(msg.agentId);
+          watchedByClient.set(socket, mine);
           return;
         }
         if (msg.type === 'note:get') {
@@ -227,7 +270,7 @@ export async function startServer(cfg: Config, store: WorldStore, vault: VaultTr
         send(socket, { type: 'error', message: 'internal error' });
       }
     });
-    socket.on('close', () => { clients.delete(socket); presenceByClient.delete(socket); });
+    socket.on('close', () => { clients.delete(socket); presenceByClient.delete(socket); watchedByClient.delete(socket); });
   });
 
   if (cfg.clientDist) {
@@ -252,7 +295,7 @@ export async function startServer(cfg: Config, store: WorldStore, vault: VaultTr
     // Exposed so index.ts's dispatch function can read who is watching and looking without
     // reaching into the client set itself.
     presence,
-    watched,
+    isWatched,
     deliver,
     close: async () => { store.off('message', onMessage); for (const c of clients) c.close(); await app.close(); },
   };

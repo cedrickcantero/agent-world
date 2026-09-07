@@ -187,7 +187,18 @@ export class AgentTracker extends EventEmitter {
       const quiet = now - t.lastActivityAt;
       if (t.kind === 'session') {
         const alive = !!t.registry || quiet <= this.liveWindowMs;
-        if (!alive || !seen.has(t.id)) { this.drop(t.id); continue; }
+        if (!alive || !seen.has(t.id)) {
+          // The end of a session has to be announced here, at the point it is dropped, because this
+          // is the only place it is ever visible. deriveStatus returns 'offline' only when this
+          // same aliveness check has failed, and the check is made here, before toAgent is reached:
+          // a session therefore never survives long enough to be seen with status 'offline', so
+          // without this line session:ended could not fire for a session at all. The status is
+          // forced rather than read back off toAgent so that the other way a session leaves (its
+          // transcript vanished, hence no longer in `seen`) ends it by the same rule, and so there
+          // is one place that builds events rather than two.
+          this.dispatchEvents(t, { ...snapshotOf(this.toAgent(t)), status: 'offline' }, now);
+          this.drop(t.id); continue;
+        }
       } else {
         // A subagent lives as long as its parent and its own transcript file. `seen` holds every
         // subagent file found in this poll, so a subagent missing from it has had its transcript
@@ -201,6 +212,9 @@ export class AgentTracker extends EventEmitter {
       const agent = this.toAgent(t);
       const key = JSON.stringify({ ...agent, tail: undefined });
       if (key !== t.lastEmitted) { t.lastEmitted = key; this.emit('upsert', agent); }
+      // After the upsert, never before it: an event must not reach a client ahead of the state it
+      // is about. See dispatchEvents for why the derivation is here and not inside toAgent.
+      this.dispatchEvents(t, snapshotOf(agent), now);
     }
   }
 
@@ -295,14 +309,39 @@ export class AgentTracker extends EventEmitter {
     // The session's socket path is deliberately not on the Agent: the read-only half of the
     // websocket is open to any local client with no control token, and the only reader the path
     // ever had is the socket adapter, which asks socketPathFor for it directly.
-    const events = deriveEvents(
-      t.lastStatus === undefined ? undefined : { ...snapshotOf(agent), status: t.lastStatus },
-      snapshotOf(agent),
-      now,
-    );
-    t.lastStatus = agent.status;
-    if (events.length) this.onEvents(events);
     return agent;
+  }
+
+  /**
+   * Compares one agent's freshly observed status against the status the previous poll observed,
+   * and hands whatever that transition implies to onEvents.
+   *
+   * WHY THIS LIVES IN THE POLL LOOP AND NOT IN toAgent, which is where it looks like it belongs:
+   *
+   * toAgent is a read accessor with no side effects. It runs from agents(), and agents() is called
+   * by WorldStore.relayout on every agent change AND on every vault note change, and by index.ts
+   * to look up an agent when a permission request arrives. None of those are observations of the
+   * agent's state, and two things break if a status transition is consumed on one of them:
+   *
+   *  - t.tasks is only re-read from disk inside doPoll. A note save reaching toAgent brings a fresh
+   *    clock but a stale task list, so a time-gated move into 'idle' can be consumed there against
+   *    tasks that are out of date. The stall rule reads those tasks: with a stale-empty list
+   *    lastStatus silently advances to 'idle', no agent:stalled is built, and the poll that would
+   *    have seen the real list can never see that transition again. The mirror case fires a stall
+   *    for work that has since finished.
+   *  - the events would be produced before the 'upsert' that tells clients about the new status, so
+   *    a client could be told "this agent is waiting for you" before it has the agent in that state.
+   *
+   * Deriving here, from the poll's own `now` and the task list the same poll just read, and after
+   * the upsert has gone out, is what makes both of those impossible. Do not move it back.
+   */
+  private dispatchEvents(t: Tracked, next: AgentSnapshot, now: number) {
+    const prev = t.lastStatus;
+    // Advanced whether or not anything is emitted: lastStatus records what a poll has observed, and
+    // a transition that implies no event (working -> starting, say) still must not be re-derived.
+    t.lastStatus = next.status;
+    const events = deriveEvents(prev === undefined ? undefined : { ...next, status: prev }, next, now);
+    if (events.length) this.onEvents(events);
   }
 }
 

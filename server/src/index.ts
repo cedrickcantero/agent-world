@@ -45,9 +45,9 @@ async function main() {
   // the controller itself, keeping the tracker -> control dependency one way (a plain function,
   // never an import of a controller type).
   let controllerRef: AgentController | undefined;
-  // dispatch itself is built after the server exists (it delivers through server.presence/watched/
-  // deliver), but the tracker that needs to call it is built first, for the same reason the
-  // controller predicates above go through a ref instead of a direct reference.
+  // dispatch itself is built after the server exists (it delivers through server.presence/
+  // isWatched/deliver), but the tracker that needs to call it is built first, for the same reason
+  // the controller predicates above go through a ref instead of a direct reference.
   let dispatchRef: (events: WorldEvent[]) => void = () => {};
 
   // Ids owned by a previous run of this server. Their SDK streams are gone (nothing in this
@@ -120,7 +120,7 @@ async function main() {
   const policy = new InterruptPolicy({ osascript: cfg.notify });
   const dispatch = (events: WorldEvent[]) => {
     for (const event of events) {
-      const decision = policy.decide(event, server.presence(), server.watched.has(event.agentId));
+      const decision = policy.decide(event, server.presence(), server.isWatched(event.agentId));
       // inApp false means a duplicate, which must not reach the queue a second time.
       if (!decision.inApp) continue;
       server.deliver(event, decision.interrupt === 'client' ? decision.text : undefined);
