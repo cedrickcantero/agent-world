@@ -27,9 +27,43 @@ export class Store {
   connected = false;
   events = new EventStore();
   private listeners = new Set<(e: StoreEvent) => void>();
+  // What was read as of the last time events.on() fired. EventStore's notification carries no
+  // payload (it just means "something changed"), so the newly-read ids are found by diffing
+  // against this snapshot rather than by EventStore telling us which id changed.
+  private lastReadIds = new Set<string>();
+  // Set for the length of applying the server's own event:read replay. THE ECHO GUARD: the server
+  // sends event:read once per connect to report its durable read state, and EventStore.markRead is
+  // exactly how Store itself marks an id read locally (see below). Without this flag, replaying the
+  // server's own report back through markRead would look identical to a fresh local read and get
+  // sent straight back as a write, one per id, on every single reconnect: a loop that only grows as
+  // the backlog does, telling the server nothing it did not just say. Do not remove this thinking it
+  // is redundant with the diff below; the diff alone cannot tell "the server told me" apart from
+  // "the user clicked something", and only the flag can.
+  private suppressReadEcho = false;
+
+  constructor(private send?: Sender) {
+    // One subscription, covering all three ways an id can become read (markRead, markAllRead,
+    // markReadWhere) and every call site that reaches them, including ones outside Store (the
+    // roster and the queue call store.events.markRead directly). Listening here, rather than
+    // wrapping each EventStore method, is what makes that true without EventStore or its callers
+    // having to know Store exists.
+    this.events.on(() => this.reportNewlyRead());
+  }
 
   on(fn: (e: StoreEvent) => void): () => void { this.listeners.add(fn); return () => this.listeners.delete(fn); }
   private emit(e: StoreEvent) { for (const l of this.listeners) l(e); }
+
+  // Diffs the currently-read ids against the last snapshot and reports whatever is newly read,
+  // unless suppressReadEcho says this notification came from applying the server's own replay. The
+  // snapshot is still refreshed either way, or ids the server just replayed would look "newly read"
+  // again on the very next real local read and get sent even though the server already knows.
+  private reportNewlyRead(): void {
+    const current = new Set(this.events.all().filter((e) => this.events.isRead(e.id)).map((e) => e.id));
+    if (!this.suppressReadEcho && this.send) {
+      for (const id of current) if (!this.lastReadIds.has(id)) this.send.send({ type: 'event:read', id });
+    }
+    this.lastReadIds = current;
+  }
 
   agent(id: string) { return this.state.agents.find((a) => a.id === id); }
   note(id: string) { return this.state.notes.find((n) => n.id === id); }
@@ -98,6 +132,15 @@ export class Store {
       // reconnect so a page refresh can rebuild its queue, which makes a duplicate routine: emitting
       // for one would chime and re-notify for something that happened before the reload.
       case 'event': if (this.events.add(msg.event)) this.emit({ type: 'event', event: msg.event }); break;
+      // Sent once per connect, right after the event replay: the server's own account of which of
+      // those ids are already read. suppressReadEcho is what stops this from turning straight back
+      // into a write per id (see the field's comment above, and the echo guard test in
+      // store.test.ts).
+      case 'event:read':
+        this.suppressReadEcho = true;
+        for (const id of msg.ids) this.events.markRead(id);
+        this.suppressReadEcho = false;
+        break;
       // Forwarded, not stored: whether a send got through belongs to the box the user typed into,
       // which is the panel's business and never part of WorldState.
       case 'agent:send:result':

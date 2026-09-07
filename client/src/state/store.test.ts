@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import type { Agent, Desk, Note, WorldEvent, WorldState } from '@agent-world/shared';
+import type { Agent, ClientMessage, Desk, Note, WorldEvent, WorldState } from '@agent-world/shared';
 import { Store } from './store.js';
 
 const agent = (id: string): Agent => ({ id, kind: 'session', name: id, project: 'p', cwd: '/p', startedAt: 0, lastActivityAt: 0, status: 'working', tail: [], tasks: [], messageable: false, owned: false, spriteIndex: 0, position: { x: 1, y: 1 } });
@@ -141,6 +141,38 @@ describe('Store', () => {
     expect(s.events.isRead('done')).toBe(true);
     expect(s.events.isRead('stall')).toBe(false);
     expect(s.events.isRead('other')).toBe(false);
+  });
+
+  it('marks the ids an incoming event:read names', () => {
+    const s = new Store();
+    s.apply({ type: 'event', event: worldEvent({ id: 'a' }) });
+    expect(s.events.isRead('a')).toBe(false);
+    s.apply({ type: 'event:read', ids: ['a'] });
+    expect(s.events.isRead('a')).toBe(true);
+  });
+
+  it('tells the server when something is marked read', () => {
+    const sent: ClientMessage[] = [];
+    const s = new Store({ send: (m) => sent.push(m) });
+    s.apply({ type: 'event', event: worldEvent({ id: 'a' }) });
+    s.events.markRead('a');
+    expect(sent).toEqual([{ type: 'event:read', id: 'a' }]);
+  });
+
+  // Without this guard, applying the server's replay would send one write straight back per id on
+  // every reconnect, which is a loop that grows with the backlog.
+  it('does not tell the server about an id it was just told about', () => {
+    const sent: ClientMessage[] = [];
+    const s = new Store({ send: (m) => sent.push(m) });
+    s.apply({ type: 'event', event: worldEvent({ id: 'a' }) });
+    s.apply({ type: 'event:read', ids: ['a'] });
+    expect(sent).toEqual([]);
+  });
+
+  it('works with no sender at all', () => {
+    const s = new Store();
+    s.apply({ type: 'event', event: worldEvent({ id: 'a' }) });
+    expect(() => s.events.markRead('a')).not.toThrow();
   });
 
   it('tracks connection state', () => {

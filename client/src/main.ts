@@ -20,9 +20,14 @@ export function boot() {
   overlayRoot.id = 'overlay';
   document.body.appendChild(overlayRoot);
 
-  const store = new Store();
+  // connect() needs the Store to route incoming messages to, and the Store needs a Sender to
+  // report what it has read to, so neither can be built strictly before the other. `net` is
+  // assigned right after and every real call into this wrapper happens later, in response to a
+  // user action or a replayed event:read, by which point it is set.
+  let net: ReturnType<typeof connect> | undefined;
+  const store = new Store({ send: (msg) => net?.send(msg) });
   const overlay = new Overlay(overlayRoot);
-  const net = connect(store);
+  net = connect(store);
   const scene = new WorldScene(store, overlay);
 
   const ui = document.createElement('div'); ui.id = 'ui'; document.body.appendChild(ui);

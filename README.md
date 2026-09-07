@@ -192,6 +192,16 @@ event unconditionally: the attention pill's count, the `needs-you` marker on the
 label and minimap dot, and the one shared chime all read straight from that stream. What the server
 withholds is never the event itself, only whether it also raises a desktop interrupt.
 
+Both the events and which of them you have read live in `${DATA_DIR}/events.jsonl`, an append-only
+log the server folds back into memory on startup, not only in the page: reading an event, whichever
+of the three ways that happens, sends `event:read` back over the same socket, and the server appends
+a read marker rather than rewriting the event's own line. On every connect, right after replaying
+the log's recent events, the server sends the client its own `event:read` for whatever of those it
+already knows is read, so a refresh or a reconnect shows the same backlog you left it in rather than
+turning it unread again. The client applies that replay without echoing it straight back as a write,
+since doing so would turn every reconnect into one write per already-read event, a loop that only
+grows as the backlog does.
+
 That withholding turns on one distinction: `owned` versus watched. An agent this server launched
 through the SDK is `owned`, and its events are always eligible to interrupt you, because you fired
 it off and walked away on purpose. A session you started yourself in a terminal is not owned, and
