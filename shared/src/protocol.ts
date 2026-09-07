@@ -29,7 +29,10 @@ export type ServerMessage =
   | { type: 'agent:send:result'; agentId: string; ok: boolean; reason?: string }
   // Answered only on the socket that asked. The index is up to a thousand summaries, and a client
   // that never opens the history panel should never be sent it.
-  | { type: 'history:sessions'; sessions: SessionSummary[]; parseFailures: number };
+  // `unreadable` counts transcripts the scan could not stat or read at all. It is deliberately not
+  // called parseFailures like the world snapshot's field: per-line parse failures are skipped by
+  // design in a transcript's head and tail, since a byte-sliced chunk always ends mid line.
+  | { type: 'history:sessions'; sessions: SessionSummary[]; unreadable: number };
 
 // The control messages carry the server run's control token; the read-only ones do not. Optional
 // in the type because the sender fills it in centrally (client/src/net/wsClient.ts) rather than at

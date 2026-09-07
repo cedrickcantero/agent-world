@@ -280,7 +280,7 @@ export async function startServer(cfg: Config, store: WorldStore, vault: VaultTr
           return send(socket, {
             type: 'history:sessions',
             sessions: sessionIndex.sessions(),
-            parseFailures: sessionIndex.parseFailures,
+            unreadable: sessionIndex.unreadable,
           });
         }
         if (msg.type === 'agent:openTerminal') {

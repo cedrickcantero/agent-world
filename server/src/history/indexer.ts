@@ -26,14 +26,19 @@ export interface SessionIndexOptions {
 export class SessionIndex {
   private cache: IndexCache = {};
   private latest: SessionSummary[] = [];
-  private failures = 0;
+  private unreadableCount = 0;
   private warnedCache = false;
   /** The scan currently running, if any. See refresh() for why the guard lives in here. */
   private inFlight: Promise<SessionSummary[]> | null = null;
 
   constructor(private opts: SessionIndexOptions, private warn: (line: string) => void = console.warn) {}
 
-  get parseFailures(): number { return this.failures; }
+  /** Transcripts this pass could not stat or read at all. NOT a count of parse failures, which is
+   *  what this used to be called: a line that will not parse is skipped by design (chunk boundaries
+   *  produce fragments constantly, so a fragment is the normal case), and a transcript whose ends
+   *  state nothing useful is kept and dated by its mtime rather than counted. The old name promised
+   *  a number nothing in here measures. */
+  get unreadable(): number { return this.unreadableCount; }
   sessions(): SessionSummary[] { return [...this.latest]; }
 
   /**
@@ -78,7 +83,7 @@ export class SessionIndex {
     this.cache = Object.keys(this.cache).length ? this.cache : await readCache(this.opts.cachePath);
     const next: IndexCache = {};
     const out: SessionSummary[] = [];
-    this.failures = 0;
+    this.unreadableCount = 0;
     // Whether anything at all was summarised this pass. Every entry in `next` that was not
     // summarised here was copied unchanged from the previous cache, so no reads plus the same
     // number of entries means `next` is entry for entry what is already on disk.
@@ -90,7 +95,7 @@ export class SessionIndex {
         const s = await stat(path);
         facts = { mtimeMs: s.mtimeMs, size: s.size };
       } catch {
-        this.failures++;
+        this.unreadableCount++;
         continue;
       }
       const cached = this.cache[path];
@@ -107,8 +112,8 @@ export class SessionIndex {
         summarised++;
       } catch {
         // One unreadable transcript is a gap in a list, never a reason to abandon the rest, the same
-        // posture parseFailures already takes for notes.
-        this.failures++;
+        // posture the note tracker's parseFailures already takes for notes.
+        this.unreadableCount++;
       }
     }
 

@@ -146,7 +146,7 @@ describe('SessionIndex', () => {
     const index = await indexIn(home);
     index.readChunks = async () => { throw new Error('EACCES'); };
     expect(await index.refresh()).toEqual([]);
-    expect(index.parseFailures).toBe(1);
+    expect(index.unreadable).toBe(1);
   });
 
   // The spec's rule: history is a convenience, not a precondition. An unwritable data directory
@@ -187,7 +187,7 @@ describe('SessionIndex', () => {
     // facts here would still pass if endedAt always fell back to the file's mtime.
     expect(found[0].endedAt).toBe(Date.parse('2026-09-02T01:33:00.000Z'));
     expect(found[0].endedAt).not.toBe(mtime);
-    expect(index.parseFailures).toBe(0);
+    expect(index.unreadable).toBe(0);
   });
 
   it('reports an empty list when there is nothing to index', async () => {
