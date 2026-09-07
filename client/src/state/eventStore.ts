@@ -1,0 +1,39 @@
+import type { WorldEvent } from '@agent-world/shared';
+
+/** Same discipline as the transcript tail's TAIL_MAX: the page holds a window, not a history. The
+ *  full record is sub-project 3's problem, and deliberately not this one's. */
+export const EVENT_MAX = 50;
+
+/** Recent events and which of them you have looked at. Newest first, because the queue reads
+ *  top down and the thing that just happened is the thing you are most likely to act on. */
+export class EventStore {
+  private events: WorldEvent[] = [];
+  private read = new Set<string>();
+  private listeners: Array<() => void> = [];
+
+  on(listener: () => void): () => void {
+    this.listeners.push(listener);
+    return () => { this.listeners = this.listeners.filter((l) => l !== listener); };
+  }
+
+  add(event: WorldEvent): void {
+    if (this.events.some((e) => e.id === event.id)) return;
+    this.events.unshift(event);
+    if (this.events.length > EVENT_MAX) {
+      const dropped = this.events.splice(EVENT_MAX);
+      for (const d of dropped) this.read.delete(d.id);
+    }
+    this.emit();
+  }
+
+  all(): WorldEvent[] { return [...this.events]; }
+  isRead(id: string): boolean { return this.read.has(id); }
+  unread(): number { return this.events.filter((e) => !this.read.has(e.id)).length; }
+  unreadFor(agentId: string): boolean {
+    return this.events.some((e) => e.agentId === agentId && !this.read.has(e.id));
+  }
+  markRead(id: string): void { this.read.add(id); this.emit(); }
+  markAllRead(): void { for (const e of this.events) this.read.add(e.id); this.emit(); }
+
+  private emit(): void { for (const l of this.listeners) l(); }
+}

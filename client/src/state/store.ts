@@ -1,4 +1,5 @@
 import type { Agent, ClientMessage, Note, PermissionContext, ServerMessage, TailLine, WorldState } from '@agent-world/shared';
+import { EventStore } from './eventStore.js';
 
 export type StoreEvent =
   | { type: 'snapshot' } | { type: 'map' }
@@ -9,6 +10,7 @@ export type StoreEvent =
   | { type: 'agent:permission'; agentId: string; requestId: string; tool: string; input: unknown; context?: PermissionContext }
   | { type: 'agent:permission:resolved'; agentId: string; requestId: string }
   | { type: 'agent:launched'; agentId: string }
+  | { type: 'event' }
   | { type: 'agent:send:result'; agentId: string; ok: boolean; reason?: string };
 
 const TAIL_MAX = 30;
@@ -18,6 +20,7 @@ export const emptyState = (): WorldState => ({ agents: [], notes: [], vaults: []
 export class Store {
   state: WorldState = emptyState();
   connected = false;
+  events = new EventStore();
   private listeners = new Set<(e: StoreEvent) => void>();
 
   on(fn: (e: StoreEvent) => void): () => void { this.listeners.add(fn); return () => this.listeners.delete(fn); }
@@ -75,8 +78,7 @@ export class Store {
         this.emit({ type: 'agent:permission:resolved', agentId: msg.agentId, requestId: msg.requestId });
         break;
       case 'agent:launched': this.emit({ type: 'agent:launched', agentId: msg.agentId }); break;
-      // Task 6 wires up world event handling.
-      case 'event': break;
+      case 'event': this.events.add(msg.event); this.emit({ type: 'event' }); break;
       // Forwarded, not stored: whether a send got through belongs to the box the user typed into,
       // which is the panel's business and never part of WorldState.
       case 'agent:send:result':
