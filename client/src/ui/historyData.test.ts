@@ -4,6 +4,25 @@ import { durationLabel, matchesQuery, perDay, perProject, sessionLabel } from '.
 
 const DAY = 24 * 60 * 60 * 1000;
 const T0 = Date.parse('2026-09-07T12:00:00.000Z');
+
+/** The month and day of an instant as the browser's own timezone sees it, in the same MM-DD shape
+ *  perDay and whenLabel produce. Written out here rather than imported from historyData: a test
+ *  that formats its expected value with the function under test cannot catch that function
+ *  formatting the wrong day. */
+const localMonthDay = (at: number) => {
+  const d = new Date(at);
+  return `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+
+/** An instant on the same local calendar day as `base` whose UTC calendar day is a different one:
+ *  half an hour after local midnight east of Greenwich, half an hour before it in the west. This
+ *  is the only kind of instant that can tell a local-day implementation from a UTC one, and it
+ *  exists at every offset except zero, which is why the suite pins a non-UTC zone. */
+function crossesUtcMidnight(base: number): number {
+  const d = new Date(base);
+  d.setHours(d.getTimezoneOffset() < 0 ? 0 : 23, 30, 0, 0);
+  return d.getTime();
+}
 const session = (over: Partial<SessionSummary> = {}): SessionSummary => ({
   sessionId: '7e713ff5-d95b-4a0c-85dc-a81822175e58', cwd: '/w/demo', project: 'demo',
   startedAt: T0, endedAt: T0 + 60_000, durationMs: 60_000, bytes: 4096, ...over,
@@ -93,11 +112,25 @@ describe('perDay', () => {
 
   // The bug this guards: bucketing by toISOString is UTC, so at UTC+8 every session before 8am
   // local landed on the previous day's bar, and "today" was wrong for the first eight hours.
-  it('buckets by the local calendar day, not by UTC', () => {
-    const localMidnightish = new Date(T0);
-    localMidnightish.setHours(0, 30, 0, 0);
-    const days = perDay([session({ endedAt: localMidnightish.getTime() })], T0, 2);
+  //
+  // Asserting the COUNT here is what the first version of this test did, and it could not fail. A
+  // wholly-UTC implementation keys the buckets and the day cursor through the same function, so
+  // both shift by the same offset and the session still lands on the last bar: the two wrongs line
+  // up. The label is the assertion that separates them, because the label is what a person reads
+  // off the chart and it has to say the local day. Verified by reimplementing perDay with
+  // `d.toISOString().slice(0, 10)` as its key and nothing else changed: the count assertion passes
+  // against it, the label assertion does not.
+  it('buckets by the local calendar day, and labels the last bar with the local date of now', () => {
+    const now = crossesUtcMidnight(T0);
+    // The whole test rests on local and UTC naming different days for this instant, which is only
+    // true away from Greenwich. Asserted rather than assumed: without the TZ pin in
+    // client/vitest.config.ts a UTC runner makes the two implementations identical and everything
+    // below goes quietly inert again, which is exactly how the original bug shipped.
+    expect(new Date(now).toISOString().slice(5, 10)).not.toBe(localMonthDay(now));
+
+    const days = perDay([session({ endedAt: now })], now, 2);
     expect(days.at(-1)!.count).toBe(1);
+    expect(days.at(-1)!.label).toBe(localMonthDay(now));
   });
 
   it('labels each day', () => {
