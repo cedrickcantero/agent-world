@@ -361,6 +361,29 @@ describe('startServer session:open', () => {
     ws.close();
   });
 
+  // agent:openTerminal reaches the same generated script by another door. Its agent was discovered
+  // from a filename by agentTracker, not created by this server, so the id needs the same check.
+  it('refuses an agent whose id would be read as a flag', async () => {
+    const a = new FakeAgents();
+    const v = new FakeVault();
+    a.list = [{ id: '--dangerously-skip-permissions', cwd: '/w/demo', project: 'demo', name: 'x', status: 'working' } as any];
+    const store = new WorldStore(a as any, v as any);
+    server = await startServer({ port: 0 } as Config, store, v as any, stubController(), stubSessionIndex(), await freshEventLog());
+    const token = (server as any).controlToken as string;
+    const ws = new WebSocket(`ws://127.0.0.1:${server.port}/ws`);
+    const nextMessage = messageQueue(ws);
+    await new Promise<void>((resolve, reject) => { ws.once('open', () => resolve()); ws.once('error', reject); });
+    expect((await nextMessage()).type).toBe('snapshot');
+    expect((await nextMessage()).type).toBe('event:read');
+    const opened: string[] = [];
+    terminal.open = async (_c: string, sessionId: string) => { opened.push(sessionId); };
+    ws.send(JSON.stringify({ type: 'agent:openTerminal', agentId: '--dangerously-skip-permissions', token }));
+    const reply = await nextMessage();
+    expect(reply.type).toBe('error');
+    expect(opened).toEqual([]);
+    ws.close();
+  });
+
   it('refuses a session:open whose cwd is not a directory', async () => {
     const { port, token } = await boot();
     const { ws, nextMessage } = await openWs(port);

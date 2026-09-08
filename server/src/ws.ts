@@ -331,8 +331,15 @@ export async function startServer(cfg: Config, store: WorldStore, vault: VaultTr
         if (msg.type === 'agent:openTerminal') {
           const agent = store.snapshot().agents.find((a) => a.id === msg.agentId);
           if (!agent) return send(socket, { type: 'error', message: `unknown agent ${msg.agentId}` });
+          const sessionId = agent.id.split('/')[0];
+          // Checked here for exactly the reason session:open checks below, and resolving the agent
+          // first buys nothing: an agent id IS a transcript basename (agentTracker discovers these
+          // by reading the same directory the history index reads), so a planted file becomes a
+          // live agent in the world and its terminal button carries that name into claude's argv.
+          if (!isSafeSessionId(sessionId)) {
+            return send(socket, { type: 'error', message: `refusing to resume ${sessionId}` });
+          }
           try {
-            const sessionId = agent.id.split('/')[0];
             await terminal.open(agent.cwd, sessionId);
           } catch (e) {
             send(socket, { type: 'error', message: e instanceof Error ? e.message : String(e) });
@@ -340,9 +347,10 @@ export async function startServer(cfg: Config, store: WorldStore, vault: VaultTr
           return;
         }
         if (msg.type === 'session:open') {
-          // Validated here rather than trusted: unlike agent:openTerminal, which resolves an agent
-          // the server itself created, both of these come straight from the client and are about to
-          // become a path and an argument in a generated script.
+          // Validated here rather than trusted: both of these come straight from the client and are
+          // about to become a path and an argument in a generated script. agent:openTerminal above
+          // needs the same id check for the same reason, since the agent it resolves was itself
+          // discovered from a filename rather than created by this server.
           if (typeof msg.sessionId !== 'string' || typeof msg.cwd !== 'string') {
             return send(socket, { type: 'error', message: 'sessionId and cwd must be strings' });
           }
