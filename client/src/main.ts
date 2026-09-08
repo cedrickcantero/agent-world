@@ -11,7 +11,7 @@ import { PermissionStore } from './ui/permissions.js';
 import { followLaunch } from './state/followLaunch.js';
 import { RosterPanel } from './ui/roster.js';
 import { HistoryPanel } from './ui/history.js';
-import { exclusiveOpen } from './ui/exclusivePanels.js';
+import { exclusiveOpen, type ClosablePanel } from './ui/exclusivePanels.js';
 import { rankAgents } from './ui/rank.js';
 import { nextNeedy } from './ui/nextNeedy.js';
 import { startPresence, reportPresenceOnConnect } from './ui/presence.js';
@@ -42,25 +42,52 @@ export function boot() {
   const panel = new Panel(ui, store, net, (noteId) => scene.walkToNote(noteId), permissions);
   scene.panel = panel;
 
-  // Shared by the roster's row click and a browser notification's onclick: both mean "take me to
-  // this agent". travelTo opens the panel itself once the avatar arrives, so this no longer does.
-  const goToAgent = (agentId: string) => { scene.travelTo(agentId); };
   // Given the whole Store, not just its events: the roster's rows come from store.state.agents and
-  // their pinning from store.events, and it has to re-render on a change to either.
-  const roster = new RosterPanel(ui, store, goToAgent);
+  // their pinning from store.events, and it has to re-render on a change to either. Wrapped in an
+  // arrow because goToAgent is declared below, once the panels it has to close exist.
+  const roster = new RosterPanel(ui, store, (agentId) => goToAgent(agentId));
   // Given the whole Store for the same reason the roster is: its sessions tab reads store.sessions
   // (refilled by the request it makes on every open) and its events tab reads store.events, and it
   // has to re-render on a change to either. net.send attaches the control token to session:open
   // itself, since that type is in CONTROL_MESSAGE_TYPES, so there is nothing to sign here.
   const history = new HistoryPanel(ui, store, (sessionId, cwd) => net?.send({ type: 'session:open', sessionId, cwd }));
 
-  // Both panels render fixed over the same corner (see .roster-panel and .history-panel in
-  // styles.css), and the history panel is the larger of the two, so opening it over an open
-  // roster used to hide the roster completely while it stayed live and subscribed. Wrapped once
-  // here rather than at each of the roster's three call sites below, so a call site that opens
-  // either panel gets the "close the other" step for free instead of having to remember it.
-  const openRoster = exclusiveOpen(roster, [history], (opts?: { needyOnly?: boolean }) => roster.toggle(opts));
-  const openHistory = exclusiveOpen(history, [roster], () => history.toggle());
+  // All three panels render over the same corner (see .roster-panel, .history-panel and #panel in
+  // styles.css), so at most one of them may be up at a time. The roster and the history panel are
+  // the same size and shape and hid each other outright; the agent panel is the one underneath,
+  // and the history panel covered 310 of its 320px from y=40 down, including the permissions block
+  // and its Allow and Deny buttons, so an agent could be asking to run a command behind a list of
+  // last month's sessions.
+  //
+  // Wrapped once here rather than at each of the roster's three call sites below, so a call site
+  // that opens any of them gets the "close the others" step for free instead of having to remember
+  // it. The agent panel is the exception: its own call sites are mostly inside WorldScene (`E`, and
+  // arrival at the end of travelTo, which is where both `N` and a notification click end up), which
+  // this file cannot wrap, so it closes the overlays from inside open() instead. See Panel.overlays.
+  const agentPanel: ClosablePanel = { get open() { return panel.isOpen; }, close: () => panel.close() };
+  const openRoster = exclusiveOpen(roster, [history, agentPanel], (opts?: { needyOnly?: boolean }) => roster.toggle(opts));
+  const openHistory = exclusiveOpen(history, [roster, agentPanel], () => history.toggle());
+  panel.overlays = [roster, history];
+
+  /**
+   * Take me to this agent. Shared by the roster's row click, a browser notification's onclick and
+   * the `N` key. travelTo walks the avatar there and opens that agent's panel on arrival, so this
+   * does not open anything itself.
+   *
+   * Both overlays are closed before the trip starts rather than on arrival, and that ordering is
+   * load bearing twice over. WalkDriver cancels a walk in progress on any frame where the world is
+   * suppressed (clickToMove.ts's update, via textEntry.ts, where an open overlay panel is now one
+   * of the suppression conditions), so a notification clicked with the history panel up used to
+   * start a walk that was killed on the very next frame and arrived nowhere. And the panel that
+   * opens on arrival is in the same exclusive group as these two anyway, so they were going to
+   * close a moment later regardless: doing it up front is the same thing the roster already does
+   * for its own row click, where getting out of the way is part of acting on the row.
+   */
+  const goToAgent = (agentId: string, onArrive?: () => void) => {
+    roster.close();
+    history.close();
+    scene.travelTo(agentId, onArrive);
+  };
 
   scene.onOpenRoster = () => {
     openRoster();
@@ -83,7 +110,7 @@ export function boot() {
     // single needy agent a second press of N just went back to the same one: nextNeedy steps
     // through what is still unread, so nothing ever left the list. All of that agent's events, not
     // just one: the panel shows its whole transcript, so they are all dealt with together.
-    scene.travelTo(next, () => store.events.markReadWhere((e) => e.agentId === next));
+    goToAgent(next, () => store.events.markReadWhere((e) => e.agentId === next));
   };
 
   // One Chime for the whole page: a second one would duplicate the AudioContext for no reason,
@@ -183,7 +210,10 @@ export function boot() {
     requestAnimationFrame(release);
   }
 
-  return { game, store, net, scene, overlay };
+  // goToAgent rides along so a Playwright spec can drive the desktop notification path, which is
+  // otherwise only reachable by clicking a real browser notification. It is the same function the
+  // notification's onclick calls, so a test that calls it tests the wiring rather than a copy of it.
+  return { game, store, net, scene, overlay, goToAgent };
 }
 
 const app = boot();

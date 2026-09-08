@@ -3,7 +3,8 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { Store } from '../state/store.js';
 import { RosterPanel } from './roster.js';
 import { HistoryPanel } from './history.js';
-import { exclusiveOpen } from './exclusivePanels.js';
+import { Panel } from './panel.js';
+import { exclusiveOpen, type ClosablePanel } from './exclusivePanels.js';
 
 const made: HTMLElement[] = [];
 afterEach(() => { for (const el of made) el.remove(); made.length = 0; });
@@ -17,9 +18,16 @@ function harness() {
   const store = new Store();
   const roster = new RosterPanel(root, store, vi.fn());
   const history = new HistoryPanel(root, store, vi.fn());
-  const openRoster = exclusiveOpen(roster, [history], (opts?: { needyOnly?: boolean }) => roster.toggle(opts));
-  const openHistory = exclusiveOpen(history, [roster], () => history.toggle());
-  return { root, roster, history, openRoster, openHistory };
+  // The agent panel joins the group as well, and the wiring here mirrors main.ts's line for line:
+  // Panel's own `open` is the method that opens a target, so ClosablePanel's readonly boolean is
+  // adapted onto `isOpen`, and the reverse direction goes through Panel.overlays rather than a
+  // wrapper, because most of Panel's call sites are inside WorldScene where main.ts cannot reach.
+  const panel = new Panel(root, store, { send: vi.fn() }, vi.fn());
+  const agentPanel: ClosablePanel = { get open() { return panel.isOpen; }, close: () => panel.close() };
+  const openRoster = exclusiveOpen(roster, [history, agentPanel], (opts?: { needyOnly?: boolean }) => roster.toggle(opts));
+  const openHistory = exclusiveOpen(history, [roster, agentPanel], () => history.toggle());
+  panel.overlays = [roster, history];
+  return { root, roster, history, panel, openRoster, openHistory };
 }
 
 describe('exclusiveOpen', () => {
@@ -54,5 +62,68 @@ describe('exclusiveOpen', () => {
     openRoster();
     expect(roster.open).toBe(false);
     expect(history.open).toBe(false);
+  });
+});
+
+// The history panel is 340px wide at right: 10px with z-index 5; #panel is 320px at right: 0 with
+// no z-index at all. An open history panel therefore covered all but 10px of the agent panel from
+// y=40 down, permissions block included, and every path that opens an agent panel without going
+// through the roster (a launch from the top bar, a desktop notification click, `N`, `E`) opened it
+// underneath. Allow and Deny buttons behind last month's session list.
+describe('the agent panel in the exclusive group', () => {
+  it('closes an open history panel when an agent panel opens', () => {
+    const { root, history, panel, openHistory } = harness();
+    openHistory();
+    panel.open({ kind: 'agent', id: 'a1' });
+    expect(history.open).toBe(false);
+    expect(root.querySelector('.history-panel')).toBeNull();
+    expect(panel.isOpen).toBe(true);
+  });
+
+  it('closes an open roster when an agent panel opens', () => {
+    const { root, roster, panel, openRoster } = harness();
+    openRoster();
+    panel.open({ kind: 'agent', id: 'a1' });
+    expect(roster.open).toBe(false);
+    expect(root.querySelector('.roster-panel')).toBeNull();
+  });
+
+  it('closes an open agent panel when the history panel opens over it', () => {
+    const { panel, history, openHistory } = harness();
+    panel.open({ kind: 'agent', id: 'a1' });
+    openHistory();
+    expect(history.open).toBe(true);
+    expect(panel.isOpen).toBe(false);
+  });
+
+  it('closes an open agent panel when the roster opens over it', () => {
+    const { panel, openRoster } = harness();
+    panel.open({ kind: 'agent', id: 'a1' });
+    openRoster();
+    expect(panel.isOpen).toBe(false);
+  });
+
+  // panelAction's 'refetch' reopens the panel's own current target to re-request a note body that
+  // was edited underneath it. That is a redraw, not the user opening something, and it must not
+  // reach out and close a panel they had just opened.
+  // Both of these open the history panel through its own toggle rather than through the group, on
+  // purpose: the group is what makes the two never overlap, so going through it would close the
+  // agent panel first and neither path below would be reached at all.
+  it('leaves an overlay alone when the agent panel reopens the target it already shows', () => {
+    const { panel, history } = harness();
+    panel.open({ kind: 'note', id: 'Notes/a' });
+    history.toggle();
+    panel.open({ kind: 'note', id: 'Notes/a' });
+    expect(history.open).toBe(true);
+  });
+
+  // close() routes through open(null), and a close that closed everything else in the group would
+  // mean dismissing the agent panel also dismissed a panel the user had open in front of it.
+  it('closes nothing else when the agent panel itself closes', () => {
+    const { panel, history } = harness();
+    panel.open({ kind: 'agent', id: 'a1' });
+    history.toggle();
+    panel.close();
+    expect(history.open).toBe(true);
   });
 });

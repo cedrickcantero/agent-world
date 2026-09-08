@@ -3,6 +3,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import type { ClientMessage, SessionSummary, WorldEvent } from '@agent-world/shared';
 import { Store } from '../state/store.js';
 import { HistoryPanel } from './history.js';
+import { isTextEntryFocused } from './textEntry.js';
 
 const DAY = 24 * 60 * 60 * 1000;
 // A fixed "now" so the day chart has a stable window and the ago labels do not drift with the clock.
@@ -323,6 +324,26 @@ describe('HistoryPanel lifecycle', () => {
     (root.querySelector('.history-filter') as HTMLInputElement).focus();
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     expect(root.querySelector('.history-panel')).toBeNull();
+  });
+
+  // Clicking a tab is the only way to reach the events and stats tabs, and it moves focus off the
+  // filter and onto a <button>, which is not text entry. That un-suppressed WorldScene's whole key
+  // block behind the open panel: the avatar walked on WASD, Space re-centred the camera, and
+  // Escape reached both this panel's handler AND WorldScene's `this.panel?.close()`, so one Escape
+  // from the sessions tab closed one thing and one from events or stats closed two. The panel
+  // being open is now a suppression condition of its own, whatever holds focus.
+  it('keeps the world suppressed when a tab button holds focus rather than the filter', () => {
+    const { root, panel } = harness([summary()]);
+    panel.toggle();
+    const button = root.querySelector('.history-tab[data-tab="events"]') as HTMLButtonElement;
+    button.click();
+    // jsdom's own .click() does not move focus the way a real browser does, so the focus a real
+    // tab click leaves behind is set here by hand. history.spec.ts proves the browser does it.
+    button.focus();
+    expect(document.activeElement).toBe(button);
+    expect(isTextEntryFocused()).toBe(true);
+    panel.close();
+    expect(isTextEntryFocused()).toBe(false);
   });
 
   it('stops listening for Escape once closed, so a later one cannot reach it', () => {

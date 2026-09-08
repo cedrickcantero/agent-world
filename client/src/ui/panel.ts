@@ -128,7 +128,36 @@ export class Panel {
 
   get target() { return this.current; }
 
+  /** Whether anything is showing, as a plain boolean. `open` is already taken here by the method
+   *  that opens a target, which is why exclusivePanels' ClosablePanel (a readonly `open` boolean,
+   *  which RosterPanel and HistoryPanel both satisfy directly) cannot be implemented by this class
+   *  as it stands. main.ts adapts the two names onto each other. */
+  get isOpen() { return this.current !== null; }
+
+  /**
+   * The overlay panels drawn over this one, closed when a target opens here. Injected from main.ts
+   * once every panel exists, and empty by default so a Panel built by a test or by any other
+   * caller needs no wiring.
+   *
+   * This has to live inside open() rather than being wrapped around the call sites the way the
+   * roster and the history panel are wrapped in main.ts, because most of the call sites are not in
+   * main.ts at all: WorldScene opens this panel on `E` over a highlighted sprite and again on
+   * arrival at the end of travelTo, which is where a desktop notification click and the `N` key
+   * both end up. Wrapping the two calls main.ts makes would have left those three uncovered.
+   *
+   * What it fixes: .history-panel is 340px wide at right: 10px with z-index 5, and #panel is 320px
+   * at right: 0 with no z-index at all, so an open history panel covered all but 10px of this one
+   * from y=40 down, including the whole permissions block with its Allow and Deny buttons. An
+   * agent asking to run a command, hidden behind a list of last month's sessions.
+   */
+  overlays: readonly { close(): void }[] = [];
+
   open(t: Target) {
+    // Only when the target actually changes. panelAction's 'refetch' reopens the current target to
+    // re-request a note body that was edited underneath us, and that is a redraw, not a user
+    // opening something: it must not reach out and close a panel the user just opened.
+    const changed = !!t && (this.current?.kind !== t.kind || this.current?.id !== t.id);
+    if (changed) for (const overlay of this.overlays) overlay.close();
     this.current = t;
     this.el.hidden = !t;
     if (t?.kind === 'note' && !this.bodies.has(t.id)) this.sender.send({ type: 'note:get', id: t.id });
