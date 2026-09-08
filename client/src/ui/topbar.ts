@@ -24,6 +24,10 @@ export interface TopBarApprovals {
   // Wired to Chime.setMuted by the caller that owns one, and also where main.ts asks for
   // notification permission: that request needs a real user gesture, and this click is it.
   onToggleMute?: () => void;
+  // Wired to HistoryPanel.toggle() by the caller that owns one. Optional like the rest, and the
+  // button is only rendered when it is present, so a TopBar built without a history panel (as in
+  // most of the tests) does not offer a control that goes nowhere.
+  onToggleHistory?: () => void;
 }
 
 export class TopBar {
@@ -50,6 +54,7 @@ export class TopBar {
     this.el.addEventListener('click', (ev) => {
       if ((ev.target as HTMLElement).closest('[data-launch]')) this.onLaunch?.();
       if ((ev.target as HTMLElement).closest('[data-attention]')) this.pending.onToggleAttention?.();
+      if ((ev.target as HTMLElement).closest('[data-history]')) this.pending.onToggleHistory?.();
       if ((ev.target as HTMLElement).closest('[data-mute]')) {
         this.pending.onToggleMute?.();
         // Not a store change, so the render() below (triggered by store/event listeners) would
@@ -90,6 +95,7 @@ export class TopBar {
       ${this.pending.onToggleMute ? `<button type="button" class="pill mute" data-mute>${this.pending.isMuted?.() ? 'unmute' : 'mute'}</button>` : ''}
       <span class="spacer"></span>
       <label>filter <select name="project"><option value="">all projects</option>${projects.map((p) => `<option value="${esc(p)}" ${p === selected ? 'selected' : ''}>${esc(p)}</option>`).join('')}</select></label>
+      ${this.pending.onToggleHistory ? '<button type="button" data-history>history</button>' : ''}
       <button type="button" data-launch>+ launch agent</button>
       <span class="conn ${this.store.connected ? 'on' : 'off'}">${this.store.connected ? 'live' : 'reconnecting'}</span>`;
     // agent:tail fires on every streamed line and would otherwise replace the <select> (and close

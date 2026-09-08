@@ -10,6 +10,7 @@ import { LaunchPanel } from './ui/launchPanel.js';
 import { PermissionStore } from './ui/permissions.js';
 import { followLaunch } from './state/followLaunch.js';
 import { RosterPanel } from './ui/roster.js';
+import { HistoryPanel } from './ui/history.js';
 import { rankAgents } from './ui/rank.js';
 import { nextNeedy } from './ui/nextNeedy.js';
 import { startPresence, reportPresenceOnConnect } from './ui/presence.js';
@@ -46,6 +47,11 @@ export function boot() {
   // Given the whole Store, not just its events: the roster's rows come from store.state.agents and
   // their pinning from store.events, and it has to re-render on a change to either.
   const roster = new RosterPanel(ui, store, goToAgent);
+  // Given the whole Store for the same reason the roster is: its sessions tab reads store.sessions
+  // (refilled by the request it makes on every open) and its events tab reads store.events, and it
+  // has to re-render on a change to either. net.send attaches the control token to session:open
+  // itself, since that type is in CONTROL_MESSAGE_TYPES, so there is nothing to sign here.
+  const history = new HistoryPanel(ui, store, (sessionId, cwd) => net?.send({ type: 'session:open', sessionId, cwd }));
 
   scene.onOpenRoster = () => {
     roster.toggle();
@@ -87,6 +93,7 @@ export function boot() {
 
   new TopBar(ui, store, (p) => scene.agentLayer?.setProjectFilter(p), () => launchPanel.open(), {
     onToggleAttention: () => roster.toggle({ needyOnly: true }),
+    onToggleHistory: () => history.toggle(),
     isMuted: () => chime.muted,
     onToggleMute,
   });

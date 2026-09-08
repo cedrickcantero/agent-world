@@ -107,6 +107,39 @@ html, body { margin: 0; height: 100%; background: #07080c; color: #cfd3dc; font-
 .roster-row.other .when { text-transform: lowercase; }
 /* The rows live in their own element so a render never touches the filter input above them. */
 .roster-list { display: block; }
+
+/* The history panel, anchored and coloured exactly like the roster above it, because the two are
+   the same kind of object: a list you open, scan and dismiss. Only the source differs (transcripts
+   on disk and the whole event log, rather than the live agents that need you). Wider than the
+   roster because a session row carries a name, a project and a duration where a roster row carries
+   a short agent name, and taller because a month of history is worth more scroll than a backlog. */
+.history-panel { position: fixed; right: 10px; top: 40px; width: 340px; max-height: 60vh; overflow-y: auto; z-index: 5; background: #0d0f16f2; border: 1px solid #1d2230; border-radius: 4px; font-size: 12px; }
+.history-tabs { display: flex; }
+.history-tab { flex: 1; background: none; border: none; border-bottom: 1px solid #1d2230; color: #8a93a8; padding: 6px 8px; font: inherit; cursor: pointer; }
+/* The underline, not a background, marks the current tab: a filled tab at this size reads as a
+   button you have not pressed yet. */
+.history-tab.active { color: #e6e9f0; border-bottom-color: #ffd166; }
+.history-filter { width: 100%; box-sizing: border-box; background: #121620; color: #e6e9f0; border: none; border-bottom: 1px solid #1d2230; padding: 6px 10px; font: inherit; }
+.history-filter:focus { outline: none; border-bottom-color: #2a3040; }
+.history-row { display: flex; gap: 6px; align-items: baseline; padding: 6px 10px; border-bottom: 1px solid #1d2230; cursor: pointer; }
+.history-row:last-child { border-bottom: none; }
+.history-row:hover { background: #161a26; }
+.history-row .name { color: #e6e9f0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.history-row .what { color: #8a93a8; }
+.history-row .when { margin-left: auto; color: #565f74; }
+/* An event row is a record, not a control: acting on one is the roster's job, so it must not look
+   clickable here. */
+.history-row.event { cursor: default; }
+.history-row.event:hover { background: none; }
+.history-row.event.read { opacity: 0.45; }
+.history-empty { padding: 10px; color: #8a93a8; }
+.history-note { padding: 6px 10px; color: #565f74; }
+.history-chart-title { padding: 8px 10px 2px; color: #8a93a8; }
+/* No height here on purpose: with only a width set, the browser derives the height from each
+   chart's own viewBox, so the projects chart grows a row per project without this file having to
+   know how many there are. */
+.history-chart { display: block; width: calc(100% - 20px); margin: 0 10px 8px; }
+.history-chart rect { fill: #8fe388; }
 #panel { position: absolute; right: 0; top: 36px; bottom: 0; width: 320px; background: #0d0f16f2; border-left: 1px solid #1d2230; font-size: 12px; overflow-y: auto; display: flex; flex-direction: column; }
 #panel[hidden] { display: none; }
 #panel header { display: flex; align-items: baseline; justify-content: space-between; padding: 10px 12px 4px; }

@@ -1,0 +1,280 @@
+import type { SessionSummary, WorldEvent } from '@agent-world/shared';
+import type { Store } from '../state/store.js';
+import { describeEvent, agoLabel } from './roster.js';
+import { durationLabel, matchesQuery, perDay, perProject, sessionLabel } from './historyData.js';
+import { esc } from './format.js';
+
+type Tab = 'sessions' | 'events' | 'stats';
+
+// Chart geometry, in the SVGs' own user units rather than pixels: both charts are drawn at this
+// size and stretched to the panel's width by preserveAspectRatio="none", so the numbers here never
+// have to know how wide the panel is.
+const CHART_W = 300;
+const DAYS_H = 60;
+const PROJECT_ROW_H = 14;
+
+/**
+ * The history panel: what has already happened, as opposed to the roster, which is what is
+ * happening now.
+ *
+ * Three tabs over three different sources, deliberately in one panel. Sessions are transcripts on
+ * disk, indexed by the server and asked for on every open; events are the same in-memory queue the
+ * roster and the attention pill read, shown here in full rather than ranked; stats are the sessions
+ * again, counted. Splitting them into three panels would mean three buttons in a top bar that is
+ * already crowded, for three views of the same question.
+ *
+ * Opens and closes rather than living on screen, for the same reason the roster does: this is for
+ * going and looking something up, not for ambient awareness, which the pill already carries.
+ */
+export class HistoryPanel {
+  private el: HTMLDivElement | null = null;
+  // The rows live in a div of their own, separate from the tab buttons and the filter input above
+  // them. render() only ever touches this element's innerHTML, so nothing above it is ever torn
+  // down and rebuilt. This is not a style preference: see openPanel.
+  private list: HTMLDivElement | null = null;
+  private input: HTMLInputElement | null = null;
+  // Both subscriptions, dropped together on close, and there have to be two. The sessions and
+  // stats tabs come from Store.sessions, which changes through the Store's own listeners when the
+  // index answer lands; the events tab comes from EventStore's separate list, which changes with no
+  // Store event at all when a row is read anywhere else in the UI. RosterPanel holds the same pair
+  // for the same reason.
+  private offs: Array<() => void> = [];
+  private tab: Tab = 'sessions';
+  private query = '';
+  // The last markup written, so an unchanged render is skipped. agent:tail fires at every store
+  // listener on every streamed line of every transcript, and rewriting the list for one of those
+  // would drop the row under the pointer out from under it mid-reach, for rows that did not change
+  // at all. Keyed by tab as well as body so two tabs that happen to render the same text (both
+  // empty, say) cannot make a real switch look like a no-op.
+  private lastHtml = '';
+  // On document rather than on the panel, so it fires while the filter input has focus. That is the
+  // normal state once you have started typing, at which point isTextEntryFocused() is true and
+  // WorldScene.update deliberately suppresses every world key including Escape, so without this
+  // handler the panel would have no keyboard dismissal at all.
+  private onKeydown = (ev: KeyboardEvent) => { if (ev.key === 'Escape' && this.el) this.close(); };
+
+  constructor(
+    private root: HTMLElement,
+    private store: Store,
+    private onOpenSession: (sessionId: string, cwd: string) => void,
+    private now: () => number = Date.now,
+  ) {}
+
+  get open(): boolean { return this.el !== null; }
+  get filter(): HTMLInputElement | null { return this.input; }
+
+  toggle(): void {
+    if (this.el) { this.close(); return; }
+    this.openPanel();
+  }
+
+  close(): void {
+    for (const off of this.offs) off();
+    this.offs = [];
+    document.removeEventListener('keydown', this.onKeydown);
+    this.el?.remove();
+    this.el = null;
+    this.list = null;
+    this.input = null;
+    this.query = '';
+    this.lastHtml = '';
+    this.tab = 'sessions';
+  }
+
+  private openPanel(): void {
+    this.el = document.createElement('div');
+    this.el.className = 'history-panel';
+
+    const tabs = document.createElement('div');
+    tabs.className = 'history-tabs';
+    tabs.innerHTML = (['sessions', 'events', 'stats'] as Tab[])
+      .map((t) => `<button type="button" class="history-tab${t === this.tab ? ' active' : ''}" data-tab="${t}">${t}</button>`)
+      .join('');
+    this.el.appendChild(tabs);
+
+    // Built once here and never touched by render(). The roster paid for this already: a version of
+    // it rebuilt the input from a template string on every keystroke, which replaced the live
+    // element and threw away focus after the first character. Creating it once and only ever
+    // writing to the sibling list div below keeps the same <input> alive for the life of the panel,
+    // so the browser's own focus and caret state just stay put, and switching tabs hides it rather
+    // than removing it, which also keeps a typed query while you go and look at something else.
+    // Do not fold this back into an innerHTML template.
+    this.input = document.createElement('input');
+    this.input.className = 'history-filter';
+    this.input.type = 'text';
+    this.input.placeholder = 'filter sessions';
+    this.el.appendChild(this.input);
+
+    this.list = document.createElement('div');
+    this.list.className = 'history-list';
+    this.el.appendChild(this.list);
+    this.root.appendChild(this.el);
+
+    // Every open, not just the first: the index is read off disk when asked for and never pushed,
+    // so a panel that asked only once would show whatever the last open left behind, minus every
+    // session that has finished since.
+    this.store.requestSessions();
+
+    // Re-rendered on every change to either source while open, so the index arriving behind an open
+    // panel shows up rather than waiting for the next open, and an event landing while the events
+    // tab is up appears there. See the `offs` field for why both are needed.
+    this.offs.push(this.store.on(() => this.render()));
+    this.offs.push(this.store.events.on(() => this.render()));
+    document.addEventListener('keydown', this.onKeydown);
+
+    this.el.addEventListener('input', (ev) => {
+      const target = ev.target as HTMLInputElement;
+      if (!target.classList.contains('history-filter')) return;
+      this.query = target.value;
+      this.render();
+    });
+    this.el.addEventListener('click', (ev) => this.onClick(ev));
+    this.render();
+  }
+
+  private onClick(ev: Event): void {
+    const target = ev.target as HTMLElement;
+    const tab = target.closest('.history-tab') as HTMLElement | null;
+    if (tab?.dataset.tab) { this.selectTab(tab.dataset.tab as Tab); return; }
+    const row = target.closest('.history-row.session') as HTMLElement | null;
+    if (!row) return;
+    const sessionId = row.dataset.sessionId;
+    const cwd = row.dataset.cwd;
+    if (!sessionId || !cwd) return;
+    // Left open on purpose, unlike the roster's row click. That one closes because it travels the
+    // camera and the panel it opens would sit underneath this one; this one hands the session to a
+    // terminal outside the browser entirely, and reopening two or three in a row is a normal thing
+    // to want.
+    this.onOpenSession(sessionId, cwd);
+  }
+
+  private selectTab(tab: Tab): void {
+    if (!this.el || tab === this.tab) return;
+    this.tab = tab;
+    for (const button of this.el.querySelectorAll('.history-tab')) {
+      button.classList.toggle('active', (button as HTMLElement).dataset.tab === tab);
+    }
+    // Hidden rather than removed: the filter only means anything on the sessions tab, and leaving a
+    // dead box on the other two reads as a broken control rather than an absent one. Hiding keeps
+    // the element (and the query in it) alive across the round trip.
+    if (this.input) this.input.hidden = tab !== 'sessions';
+    this.render();
+  }
+
+  private render(): void {
+    if (!this.el || !this.list) return;
+    const body = this.tab === 'sessions' ? this.sessionsBody()
+      : this.tab === 'events' ? this.eventsBody()
+        : this.statsBody();
+    const html = `${this.tab}\n${body}`;
+    if (html === this.lastHtml) return;
+    this.list.innerHTML = body;
+    this.lastHtml = html;
+  }
+
+  private sessionsBody(): string {
+    // Filtered before sorting, and sorted on the copy filter() just made: Store.sessions is a public
+    // array that other readers share, and sorting it in place would reorder theirs too.
+    const rows = this.store.sessions
+      .filter((s) => matchesQuery(s, this.query))
+      .sort((a, b) => b.startedAt - a.startedAt);
+    const body = rows.length === 0
+      ? `<div class="history-empty">${this.query ? 'No session matches that' : 'No sessions yet'}</div>`
+      : rows.map((s) => this.sessionRow(s)).join('');
+    return body + this.unreadableNote();
+  }
+
+  private sessionRow(s: SessionSummary): string {
+    // The cwd rides in a data attribute because session:open needs it: the server resolves nothing
+    // for this message (the whole point is reaching a session the world stopped tracking), so the
+    // directory has to travel with the id. Both go through esc: a title comes from a transcript
+    // this app did not author, and a directory name can legitimately contain a quote.
+    return `
+      <div class="history-row session" data-session-id="${esc(s.sessionId)}" data-cwd="${esc(s.cwd)}" title="${esc(s.cwd)}">
+        <span class="name">${esc(sessionLabel(s))}</span>
+        <span class="what">${esc(s.project)}</span>
+        <span class="when">${esc(durationLabel(s.durationMs))}</span>
+      </div>`;
+  }
+
+  /** How many transcripts the server found but could not read. The server counts them instead of
+   *  logging them, so this line is the only place a person can learn the list is incomplete. */
+  private unreadableNote(): string {
+    const n = this.store.sessionsUnreadable;
+    if (!n) return '';
+    return `<div class="history-note">${n} unreadable ${n === 1 ? 'transcript' : 'transcripts'}</div>`;
+  }
+
+  private eventsBody(): string {
+    // EventStore.all() is already newest first, and this tab shows all of it rather than the
+    // roster's ranking: the roster answers "who needs me", this answers "what has happened".
+    const events = this.store.events.all();
+    if (events.length === 0) return '<div class="history-empty">Nothing has happened yet</div>';
+    const now = this.now();
+    return events.map((e) => this.eventRow(e, now)).join('');
+  }
+
+  private eventRow(e: WorldEvent, now: number): string {
+    // describeEvent and agoLabel come from roster.ts rather than being written again here, so the
+    // two panels cannot end up describing the same event in two different ways.
+    const read = this.store.events.isRead(e.id) ? ' read' : '';
+    // No click handling and no data-event-id: acting on an event is the roster's job, and a row
+    // here that silently marked something read would clear the pill from a screen that is about
+    // looking, not doing.
+    return `
+      <div class="history-row event${read}">
+        <span class="name">${esc(e.agentName)}</span>
+        <span class="what">${esc(describeEvent(e))}</span>
+        <span class="when">${esc(agoLabel(e.at, now))}</span>
+      </div>`;
+  }
+
+  private statsBody(): string {
+    const sessions = this.store.sessions;
+    if (sessions.length === 0) return '<div class="history-empty">No sessions yet</div>';
+    const days = perDay(sessions, this.now());
+    const projects = perProject(sessions);
+    return `
+      <div class="history-chart-title">sessions per day</div>
+      ${this.daysChart(days)}
+      <div class="history-chart-title">by project</div>
+      ${this.projectsChart(projects)}`;
+  }
+
+  /** A column per day, oldest left. Bars are a fraction of the busiest day rather than of an absolute
+   *  scale: the question this answers is "which days were busy", not "how many is a lot". */
+  private daysChart(days: readonly { label: string; count: number }[]): string {
+    const max = Math.max(0, ...days.map((d) => d.count));
+    // Nothing to divide by, and a row of zero-height bars is a chart claiming to say something it
+    // does not. The sessions tab has already said there are none.
+    if (max === 0) return '';
+    const slot = CHART_W / days.length;
+    const bars = days.map((d, i) => {
+      const h = (d.count / max) * DAYS_H;
+      // Kept even at height zero, so bar i is always day i: skipping empty days would silently
+      // compress the month and make a quiet week look like a busy one.
+      return this.bar(i * slot + 1, DAYS_H - h, Math.max(1, slot - 2), h, `${d.label}: ${d.count}`);
+    });
+    return `<svg class="history-chart" data-chart="days" viewBox="0 0 ${CHART_W} ${DAYS_H}" preserveAspectRatio="none" role="img">${bars.join('')}</svg>`;
+  }
+
+  /** A row per project, busiest first, already capped by perProject so forty projects cannot become
+   *  forty bars. The project's name is a <title> on the bar rather than drawn text: this is a
+   *  300 unit wide strip in a 300px panel, and a label column would leave nothing for the bars. */
+  private projectsChart(projects: readonly { project: string; count: number }[]): string {
+    const max = Math.max(0, ...projects.map((p) => p.count));
+    if (max === 0) return '';
+    const height = projects.length * PROJECT_ROW_H;
+    const bars = projects.map((p, i) => this.bar(
+      0, i * PROJECT_ROW_H, (p.count / max) * CHART_W, PROJECT_ROW_H - 4, `${p.project}: ${p.count}`,
+    ));
+    return `<svg class="history-chart" data-chart="projects" viewBox="0 0 ${CHART_W} ${height}" preserveAspectRatio="none" role="img">${bars.join('')}</svg>`;
+  }
+
+  /** One bar, with its label as a <title> child so the browser's own tooltip names it on hover and
+   *  a screen reader reads it, with no tooltip machinery of ours in between. */
+  private bar(x: number, y: number, w: number, h: number, label: string): string {
+    const n = (v: number) => Math.round(v * 100) / 100;
+    return `<rect x="${n(x)}" y="${n(y)}" width="${n(w)}" height="${n(h)}"><title>${esc(label)}</title></rect>`;
+  }
+}
