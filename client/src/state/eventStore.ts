@@ -40,7 +40,15 @@ export class EventStore {
   unreadFor(agentId: string): boolean {
     return this.events.some((e) => e.agentId === agentId && !this.read.has(e.id));
   }
-  markRead(id: string): void { this.read.add(id); this.emit(); }
+  // Only emits on a real change, the same rule markReadWhere follows below. The server sends one
+  // event:read per connect carrying the WHOLE read-id set, and Store replays it through here id by
+  // id: without the guard that is one notification per already-read id, so the top bar, the roster
+  // and the history panel all re-render dozens of times for a message that changed nothing.
+  markRead(id: string): void {
+    if (this.read.has(id)) return;
+    this.read.add(id);
+    this.emit();
+  }
   markAllRead(): void { for (const e of this.events) this.read.add(e.id); this.emit(); }
 
   /**

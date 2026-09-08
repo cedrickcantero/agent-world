@@ -26,6 +26,14 @@ export const emptyState = (): WorldState => ({ agents: [], notes: [], vaults: []
 export class Store {
   state: WorldState = emptyState();
   connected = false;
+  // Whether THIS connection has the current run's control token, which is not the same thing as
+  // `connected` and is what every control message has to wait for. The socket is open a full HTTP
+  // round trip before the token lands, and the token from the previous run is worthless on a new
+  // one, so "the socket is up" is exactly the wrong gate for event:read: a read sent in that window
+  // goes out unsigned (or signed by a dead run), the server refuses it, and reportNewlyRead has
+  // already advanced its snapshot so nothing ever retries it. Only wsClient sets this, and only
+  // after a real token for this socket has arrived.
+  signed = false;
   events = new EventStore();
   // The session index from the server: a list of summaries for all transcripts on disk. The list is
   // replaced rather than merged because the server sends the whole index every time: it is a few
@@ -55,6 +63,11 @@ export class Store {
   // not anything went out, so the diff never saw them again. Clearing three rows while the page
   // said "reconnecting" therefore looked right until the next refresh brought all three back.
   private pendingReads = new Set<string>();
+  // Whether anything on this page has ever asked for the session index. It is the whole memory
+  // behind the re-request in setConnected: the index is a pull, so an ask made while the socket was
+  // down (or answered by a server that has since restarted) has to be repeated by somebody, and the
+  // panel that asked is not watching the connection.
+  private sessionsRequested = false;
 
   constructor(private send?: Sender) {
     // One subscription, covering all three ways an id can become read (markRead, markAllRead,
@@ -80,10 +93,20 @@ export class Store {
     this.lastReadIds = current;
   }
 
-  /** Sends one read, or holds it until there is a connection to send it over. */
-  private reportRead(id: string): void {
-    if (!this.send || !this.connected) { this.pendingReads.add(id); return; }
+  /**
+   * Sends one read, or holds it until there is a SIGNED connection to send it over, and reports
+   * which of the two happened.
+   *
+   * The gate is `signed`, not `connected`: event:read is a control message, and a read handed to an
+   * open but unsigned socket is sent without a token (JSON.stringify drops an undefined key), the
+   * server refuses it, and the caller has no way to know. Held is always better than refused, so
+   * anything that cannot be signed right now goes back into pendingReads and waits for the flush.
+   * The boolean is what lets flushPendingReads drop only the ids that actually went out.
+   */
+  private reportRead(id: string): boolean {
+    if (!this.send || !this.signed) { this.pendingReads.add(id); return false; }
     this.send.send({ type: 'event:read', id });
+    return true;
   }
 
   /**
@@ -94,23 +117,60 @@ export class Store {
    * has a new token: flushing at connect time would sign these with the previous run's secret and
    * the server would refuse every one of them, which is the same lost read in a louder costume.
    * Anything that still cannot be sent stays held.
+   *
+   * Held ids are removed one at a time, only once reportRead says that one actually went out. The
+   * old version cleared the whole set up front and re-dispatched into a reportRead gated on
+   * `connected`, which was already true: a flush that ran with no token (fetchControlToken returns
+   * null rather than throwing, so the failure path looks exactly like the success path) sent every
+   * held read unsigned, the server refused each one, and the client had already forgotten them.
+   * The backlog came back on the next refresh. Never clear ahead of the send.
    */
   flushPendingReads(): void {
     if (!this.pendingReads.size) return;
-    const held = [...this.pendingReads];
-    this.pendingReads.clear();
-    for (const id of held) this.reportRead(id);
+    // Iterate a copy: reportRead writes back into pendingReads for anything it cannot send.
+    for (const id of [...this.pendingReads]) {
+      if (this.reportRead(id)) this.pendingReads.delete(id);
+    }
   }
 
   agent(id: string) { return this.state.agents.find((a) => a.id === id); }
   note(id: string) { return this.state.notes.find((n) => n.id === id); }
 
-  setConnected(v: boolean) { this.connected = v; this.emit({ type: 'connection', connected: v }); }
+  setConnected(v: boolean) {
+    this.connected = v;
+    // A closed socket is never a signed one, and the token that signed it belongs to a server run
+    // that may not exist any more. Clearing here, rather than trusting wsClient to remember, is
+    // what guarantees no read can be signed with a dead run's secret after a drop.
+    if (!v) this.signed = false;
+    this.emit({ type: 'connection', connected: v });
+    // Re-ask for the session index on every (re)connect, for the same reason presence is
+    // re-reported (see ui/presence.ts): the index is pulled, never pushed, so the answer to the
+    // panel's one ask died with the old connection. Without this, opening the panel during a
+    // reconnect gap left it reading "No sessions yet" until it was closed and reopened, and a panel
+    // left open across the gap kept showing the pre-gap list forever. Done here so no UI panel has
+    // to know about reconnects: it asks once, and the store keeps the ask alive. The flag is never
+    // cleared, so a closed panel costs one extra index read per reconnect, which is far cheaper
+    // than the alternative of teaching every caller the connection lifecycle.
+    if (v && this.sessionsRequested) this.send?.send({ type: 'history:sessions' });
+  }
+
+  /**
+   * Records that this connection is signed with the current run's control token, which is when
+   * control messages (event:read among them) may finally go out. Called only by wsClient, once its
+   * fetch for THIS socket has resolved with a real token; a failed fetch leaves it false so held
+   * reads stay held rather than being spent on a send the server will refuse.
+   */
+  setSigned(v: boolean) { this.signed = v; }
 
   /** Asks the server for the session index (list of summaries of all transcripts on disk). The
    * message is read-only, so it carries no token: the read-only socket half never required one.
-   * Does nothing if there is no sender. */
+   * Does nothing if there is no sender.
+   *
+   * The send is a no-op while the socket is down, because wsClient drops anything sent before OPEN.
+   * That is exactly why the ask is remembered: setConnected repeats it on every (re)connect, so a
+   * request made during a gap is answered when the connection comes back instead of being lost. */
   requestSessions(): void {
+    this.sessionsRequested = true;
     if (!this.send) return;
     this.send.send({ type: 'history:sessions' });
   }

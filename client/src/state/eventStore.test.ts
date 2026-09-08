@@ -91,4 +91,19 @@ describe('EventStore', () => {
     s.markRead('a');
     expect(seen).toHaveBeenCalledTimes(2);
   });
+
+  // The server's connect-time event:read carries the whole read-id set and Store replays it through
+  // markRead one id at a time, so an unguarded markRead re-rendered the top bar, the roster and the
+  // history panel once per id for a message that changed nothing. markReadWhere already guards.
+  it('does not notify listeners when the id was already read', () => {
+    const s = new EventStore();
+    s.add(event({ id: 'a' }));
+    const seen = vi.fn();
+    s.on(seen);
+    s.markRead('a');
+    expect(seen).toHaveBeenCalledTimes(1);
+    s.markRead('a');
+    s.markRead('a');
+    expect(seen).toHaveBeenCalledTimes(1);
+  });
 });
