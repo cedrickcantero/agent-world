@@ -264,6 +264,42 @@ describe('Panel: a draft never crosses agents', () => {
     expect(after.selectionEnd).toBe(4);
   });
 
+  // The overlay panels are mutually exclusive with this one now, so a click on the history button
+  // or the attention pill closes it outright. That click blurs the input first, so nothing about
+  // focus suppression protects the text: without a bank outside the DOM, one click destroyed a
+  // half-written message and reopening the same agent showed an empty box.
+  it('keeps the draft across a close and reopen of the same agent', () => {
+    const a = agent({ messageable: true });
+    const { root, panel } = setup(a);
+    const input = root.querySelector('[data-message-input]') as HTMLInputElement;
+    input.value = 'half a sentence';
+
+    panel.close();
+    panel.open({ kind: 'agent', id: 'a1' });
+
+    const after = root.querySelector('[data-message-input]') as HTMLInputElement;
+    expect(after.value).toBe('half a sentence');
+    // Reopening is not a rewrite under the user's hands, so it must not grab focus back.
+    expect(document.activeElement).not.toBe(after);
+  });
+
+  it('keeps every draft with its own agent across a switch and back', () => {
+    const a = agent({ id: 'a1', name: 'agent-a', messageable: true });
+    const b = agent({ id: 'b1', name: 'agent-b', messageable: true });
+    const { root, panel } = setup([a, b], 'a1');
+    (root.querySelector('[data-message-input]') as HTMLInputElement).value = 'for A';
+
+    panel.open({ kind: 'agent', id: 'b1' });
+    const inputB = root.querySelector('[data-message-input]') as HTMLInputElement;
+    expect(inputB.value).toBe('');
+    inputB.value = 'for B';
+
+    panel.open({ kind: 'agent', id: 'a1' });
+    expect((root.querySelector('[data-message-input]') as HTMLInputElement).value).toBe('for A');
+    panel.open({ kind: 'agent', id: 'b1' });
+    expect((root.querySelector('[data-message-input]') as HTMLInputElement).value).toBe('for B');
+  });
+
   it('does not carry a draft into a different agent opened directly, and does not steal focus', () => {
     const a = agent({ id: 'a1', name: 'agent-a', messageable: true });
     const b = agent({ id: 'b1', name: 'agent-b', messageable: true });
