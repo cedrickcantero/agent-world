@@ -175,7 +175,7 @@ reports that way, including the path ones. The socket path is not part of the `A
 websocket needs no control token, and the inbox paths of your live sessions have no business
 being published there.
 
-`agent:openTerminal` (agent id) is one of the four token gated control messages (see Security,
+`agent:openTerminal` (agent id) is one of the token gated control messages (see Security,
 below). The server writes a small `.command` script that `cd`s into the agent's working directory
 and runs `claude --resume <sessionId>`, then opens it with Terminal.app.
 
@@ -414,8 +414,11 @@ that point the origin check is not what is protecting anything.
 Allowing a missing `Origin` is what keeps non-browser clients (this repo's test suites, the
 Playwright fixture, curl) working, and in phase 1 that only exposed reads. Launching an agent is
 code execution as this user, in any directory, so the control messages `agent:launch`,
-`agent:send`, `agent:permission`, `agent:openTerminal` and `agent:watch` additionally require a
-token generated once per server run. That list lives once, as `CONTROL_MESSAGE_TYPES` in
+`agent:send`, `agent:permission`, `agent:openTerminal`, `agent:watch`, `event:read` and
+`session:open` additionally require a token generated once per server run. The last two arrived
+with the history sub-project: `session:open` runs `claude --resume` on a past session, which is
+the same code execution `agent:openTerminal` is gated for, and `event:read` writes to the
+server's own event log, which is state a stranger on the port has no business editing. That list lives once, as `CONTROL_MESSAGE_TYPES` in
 `shared/src/protocol.ts`, and both the server (which enforces the token) and the client (which
 attaches it) import it: a hand-written mirror on either side is how `agent:watch` was once gated by
 the server and never signed by the client.
