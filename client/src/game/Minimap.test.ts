@@ -101,36 +101,78 @@ describe('fitZoom', () => {
   });
 });
 
+function fakeScene() {
+  const handlers: { event: string; fn: unknown }[] = [];
+  const circles: { x: number; y: number }[] = [];
+  const cam = {
+    setBackgroundColor: () => cam, setPosition: () => cam, setZoom: () => cam, centerOn: () => cam, zoom: 1,
+  };
+  const dots = {
+    setDepth: () => dots, destroy: () => {}, clear: () => { circles.length = 0; },
+    fillStyle: () => dots, fillRect: () => dots, fillCircle: (x: number, y: number) => { circles.push({ x, y }); return dots; },
+    lineStyle: () => dots, strokeRect: () => dots,
+  };
+  return {
+    handlers,
+    circles,
+    cameras: {
+      add: () => cam,
+      main: { ignore: () => {}, worldView: { x: 0, y: 0, width: 800, height: 600 } },
+      remove: () => {},
+    },
+    add: { graphics: () => dots },
+    scale: {
+      width: 800, height: 600,
+      on(event: string, fn: unknown) { handlers.push({ event, fn }); },
+      off(event: string, fn: unknown) {
+        const i = handlers.findIndex((h) => h.event === event && h.fn === fn);
+        if (i >= 0) handlers.splice(i, 1);
+      },
+    },
+  };
+}
+
 // A Minimap is torn down and rebuilt whenever the scene restarts. Its scale 'resize' listener
 // closes over the instance, so leaving it attached in destroy() keeps the dead minimap (and its
 // camera) alive and repositioned on every window resize.
 describe('Minimap teardown', () => {
-  function fakeScene() {
-    const handlers: { event: string; fn: unknown }[] = [];
-    const cam = {
-      setBackgroundColor: () => cam, setPosition: () => cam, setZoom: () => cam, centerOn: () => cam, zoom: 1,
-    };
-    const dots = { setDepth: () => dots, destroy: () => {}, clear: () => {}, fillStyle: () => {}, fillRect: () => {}, fillCircle: () => {} };
-    return {
-      handlers,
-      cameras: { add: () => cam, main: { ignore: () => {} }, remove: () => {} },
-      add: { graphics: () => dots },
-      scale: {
-        width: 800, height: 600,
-        on(event: string, fn: unknown) { handlers.push({ event, fn }); },
-        off(event: string, fn: unknown) {
-          const i = handlers.findIndex((h) => h.event === event && h.fn === fn);
-          if (i >= 0) handlers.splice(i, 1);
-        },
-      },
-    };
-  }
-
   it('removes its scale resize listener on destroy', () => {
     const scene = fakeScene();
     const map = new Minimap(scene as any, new Store());
     expect(scene.handlers.filter((h) => h.event === 'resize')).toHaveLength(1);
     map.destroy();
     expect(scene.handlers.filter((h) => h.event === 'resize')).toHaveLength(0);
+  });
+});
+
+// FINDING: the minimap drew every agent in its chair, because it read Agent.position -- the seat,
+// which the layout owns and which deliberately never changes while a sprite walks. For a `library`
+// walk, the one destination the design calls worth crossing the map for precisely BECAUSE the
+// sprite's position tells you something the bubble cannot, the dot stayed in the cubicle. The
+// feature's headline case was invisible on the one view where position is all you have.
+describe('Minimap agent dots', () => {
+  const agent = (over: Record<string, unknown> = {}) => ({
+    id: 'a1', kind: 'session', name: 'a1', project: 'p', cwd: '/w/p', startedAt: 0, lastActivityAt: 0,
+    status: 'working', tail: [], tasks: [], messageable: false, owned: false, spriteIndex: 0,
+    position: { x: 100, y: 100 }, ...over,
+  });
+
+  function withAgents(agents: unknown[], sprites: Record<string, { x: number; y: number }> = {}) {
+    const store = new Store();
+    store.state = { ...store.state, agents: agents as never };
+    const scene = fakeScene();
+    const map = new Minimap(scene as any, store, (id) => sprites[id]);
+    map.update({ x: 0, y: 0 });
+    return scene.circles;
+  }
+
+  it('draws an agent where its sprite is, not where it is seated', () => {
+    expect(withAgents([agent()], { a1: { x: 900, y: 40 } })).toEqual([{ x: 900, y: 40 }]);
+  });
+
+  it('falls back to the seat for an agent with no sprite yet', () => {
+    // A snapshot reaches the store before the layer has built anything, and a departing sprite is
+    // dropped from the map while its walk-out tween is still running.
+    expect(withAgents([agent()])).toEqual([{ x: 100, y: 100 }]);
   });
 });

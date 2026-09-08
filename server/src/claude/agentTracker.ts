@@ -321,10 +321,25 @@ export class AgentTracker extends EventEmitter {
     if (t.gitBranch) agent.gitBranch = t.gitBranch;
     if (currentTool) agent.currentTool = currentTool;
     // Read straight off the record, never recomputed here. See the Tracked.activity comment.
-    // A finished subagent is done whatever its last tool block said, matching the status rule
-    // three lines above.
-    const finishedSub = t.kind === 'subagent' && !!t.finishedAt;
-    if (t.activity && !finishedSub) {
+    //
+    // Shown only while the agent is actually WORKING, which is the only status under which a tool
+    // can be running at all. ingest() returns early the moment no new lines arrived, so t.activity
+    // is recomputed only when the transcript grows and only a new non-tool entry ever clears it: a
+    // session whose last line is an assistant tool_use and which then goes quiet -- Ctrl-C'd,
+    // crashed, or simply waiting on something that never comes -- kept reporting that tool
+    // indefinitely, and the client would stand its sprite at the prop for as long as the registry
+    // entry lived, under an "idle" bubble. The client cannot fix that on its own: its RETURN_MS
+    // linger measures the activity leaving the wire, and this one never leaves. The design
+    // document says the opposite in as many words -- an agent that finished ten minutes ago is
+    // sitting down, not standing at a filing cabinet forever.
+    //
+    // deriveStatus has already answered the question honestly, from the same `last` entry and the
+    // same clock: 'idle' once quietMs passes idleAfterMs, 'offline' once the aliveness check
+    // fails, 'waiting' on an ended turn, 'starting' before the first prompt. So the same answer
+    // decides whether the activity is still worth showing. This also subsumes the finished-subagent
+    // guard that used to stand here: that status is forced to 'finished' a few lines above, so it
+    // fails this check by the same rule rather than by a rule of its own.
+    if (t.activity && status === 'working') {
       agent.activity = { kind: t.activity.kind, since: t.activity.since };
       // The raw path rides on the wire shape only long enough for Layout.assign to resolve it into
       // a noteId and delete it. It is not part of the Agent contract and no client reads it.

@@ -391,12 +391,30 @@ home and straight back out for a one line reply sandwiched between two calls of 
 are two second multiples (`SETTLE_MS` is 2 seconds, `RETURN_MS` is 4) and both are exported from
 `client/src/game/props.ts`, the one place that owns them.
 
-None of this moves the seat. `Agent.position`, the field the server actually assigns and the one
-every other feature in this app walks the avatar to (a roster row, `N`, a desktop notification's
-click), never changes: a prop is a second destination the client alone computes and sends the sprite
-to and recalls it from, every frame, laid on top of a seat the layout never stops owning. A relayout,
-a note deleted mid read, or the freeze toggle below all just change next frame's answer to "where
-does this sprite belong," never where the session itself actually is.
+Two sessions in one repository share a cubicle, and so does every subagent, which inherits its
+parent's working directory. They do not share a pixel: each agent claims a place to stand in its own
+room and keeps it for as long as it is there, so a session and its subagent both running `Bash`
+stand beside each other at the same terminal and either one can be highlighted, opened, read or
+messaged. Two agents reading the same note stand beside each other at its shelf the same way. This
+is the same problem the desk seating above solves, one layer up.
+
+An agent that stops mid-tool is not left standing at the prop. The server only shows an activity
+while the session is actually working, so a session that is Ctrl-C'd, crashes, or simply goes quiet
+holding a tool open sits back down rather than standing at a filing cabinet forever under an "idle"
+speech bubble.
+
+None of this moves the seat. `Agent.position`, the field the server actually assigns, never changes:
+a prop is a second destination the client alone computes and sends the sprite to and recalls it
+from, every frame, laid on top of a seat the layout never stops owning. A relayout, a note deleted
+mid read, or the freeze toggle below all just change next frame's answer to "where does this sprite
+belong," never where the session itself actually is.
+
+What does follow the sprite is anything whose job is to point at it. Travelling to an agent (a
+roster row, `N`, a desktop notification's click) walks you to wherever that agent is headed this
+frame rather than to its chair, because the one promise travel makes is that you arrive close enough
+for `E` to work on what you went to see. The minimap dots read the same way, so a session that has
+walked across the map to the library shows up in the library, which is the whole reason that walk is
+worth taking.
 
 The `freeze` button in the top bar turns all of this off at once: every sprite walks back to its
 seat and sits there regardless of what any session is doing, the whole office holding still rather

@@ -12,10 +12,29 @@ describe('activityFrom', () => {
   });
 
   it('sends Read, Edit and Write to the files, carrying the path', () => {
-    for (const tool of ['Read', 'Edit', 'Write', 'NotebookEdit']) {
+    for (const tool of ['Read', 'Edit', 'Write']) {
       expect(activityFrom(assistant(tool, { file_path: '/w/demo/a.ts' })))
         .toEqual({ kind: 'files', path: '/w/demo/a.ts' });
     }
+  });
+
+  // NotebookEdit used to be looped through the case above against a `file_path` fixture, and it
+  // passed against a shape the tool never sends: NotebookEdit's real input key is `notebook_path`.
+  // So the one thing the README promises for it -- that editing a notebook whose path resolves to
+  // a note walks the session to that note's shelf -- could not happen, because the path never
+  // reached the layout's resolver at all. The fixture here is the shape the tool actually emits.
+  it('sends NotebookEdit to the files, carrying the path it really sends', () => {
+    expect(activityFrom(assistant('NotebookEdit', { notebook_path: '/v/Notes/a.ipynb', new_source: 'x' })))
+      .toEqual({ kind: 'files', path: '/v/Notes/a.ipynb' });
+  });
+
+  // Neither key is switched on by tool name (see activityFrom): whichever of the two a file tool
+  // sends is the one that is read, so a file tool added to the table later needs no second edit.
+  it('reads whichever of the two path keys is actually a string', () => {
+    expect(activityFrom(assistant('Read', { notebook_path: '/w/demo/a.ipynb' })))
+      .toEqual({ kind: 'files', path: '/w/demo/a.ipynb' });
+    expect(activityFrom(assistant('NotebookEdit', { file_path: 42, notebook_path: '/w/demo/a.ipynb' })))
+      .toEqual({ kind: 'files', path: '/w/demo/a.ipynb' });
   });
 
   it('sends Grep and Glob to the search', () => {
@@ -29,6 +48,7 @@ describe('activityFrom', () => {
   it('keeps a file tool with no usable path, without a path', () => {
     expect(activityFrom(assistant('Read', {}))).toEqual({ kind: 'files' });
     expect(activityFrom(assistant('Read', { file_path: 42 }))).toEqual({ kind: 'files' });
+    expect(activityFrom(assistant('NotebookEdit', { notebook_path: null }))).toEqual({ kind: 'files' });
   });
 
   it('has no opinion about other tools, or about no tool at all', () => {

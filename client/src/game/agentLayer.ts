@@ -3,7 +3,7 @@ import { TILE, isCaseInsensitiveFs, samePath, type Activity, type Agent, type Cu
 import type { Store, StoreEvent } from '../state/store.js';
 import type { Overlay } from '../ui/overlay.js';
 import { AgentSprite, bubbleFor } from './AgentSprite.js';
-import { destinationFor, RETURN_MS, SETTLE_MS } from './props.js';
+import { claimStandSlot, destinationFor, RETURN_MS, SETTLE_MS } from './props.js';
 
 const NAME_HEAD = 8;
 const NAME_TAIL = 4;
@@ -71,6 +71,17 @@ export class AgentLayer {
    *  layer already keeps per-sprite state. See RETURN_MS in props.ts for why the linger exists. */
   private lastActivity = new Map<string, { activity: Activity; seenAt: number }>();
 
+  /** Which agent holds which stand slot, one table per room, keyed by the cubicle's projectId (and
+   *  by '' for every agent with no cubicle at all, whose only shared destination is a shelf).
+   *
+   *  Two agents in one room resolve to the same three prop points -- cubicleFor matches on cwd, so
+   *  a second session in the same repository and every subagent of either of them all land in the
+   *  same cubicle -- and standing them on the same pixel made all but the first unreachable. See
+   *  the fan comment in props.ts for the whole of that. This table is what makes their points
+   *  distinct: the same sticky shape Layout's own DeskSeats uses, an id keeping its slot until it
+   *  leaves, so nobody is shuffled onto a different point when a neighbour comes or goes. */
+  private standSlots = new Map<string, (string | null)[]>();
+
   constructor(private scene: Phaser.Scene, private store: Store, private overlay: Overlay) {
     this.group = scene.physics.add.staticGroup();
     this.off = store.on((e) => this.onEvent(e));
@@ -100,15 +111,34 @@ export class AgentLayer {
   private upsert(a: Agent) {
     let s = this.sprites.get(a.id);
     if (!s) { s = new AgentSprite(this.scene, this.group, a, this.edgeFor(a)); this.sprites.set(a.id, s); }
-    else s.apply(a);
-    // AgentSprite.apply() walks the sprite back to the seat whenever the agent's server position
-    // differs from where the sprite currently stands, which is true of every upsert that lands
-    // while the sprite is away at a prop. Upserts are not frequent -- agentTracker polls at 1 Hz
-    // and computes its dedupe key with the tail explicitly excluded, so at most about one a second
-    // and only on a real state change, never merely on a new tail line -- but one is enough: that
-    // walk makes this layer's record of where it aimed the sprite a lie, so drop it and let the
-    // next frame decide again; the seat walk is cancelled a frame later rather than dragging the
-    // agent home on every upsert.
+    else {
+      // AgentSprite.apply() walks the sprite back to the seat whenever the agent's server position
+      // differs from where the sprite currently stands, which is true of every upsert that lands
+      // while the sprite is away at a prop. Upserts are not frequent -- agentTracker polls at 1 Hz
+      // and computes its dedupe key with the tail explicitly excluded, so at most about one a
+      // second and only on a real state change, never merely on a new tail line -- but one is
+      // enough, and dropping the aim so that the NEXT frame notices was not enough of an answer:
+      // apply() does not merely start a doomed tween, it recomputes the facing from the reversed
+      // delta and calls anims.play with it, so a frame really was drawn with the sprite turned
+      // around. At about one upsert a second during a 2.5 second library walk that is two or three
+      // visible direction flips per trip.
+      //
+      // So steer it straight back in this same tick, before anything is drawn: read where this
+      // layer had aimed it BEFORE apply() (s.agent is the previous agent until apply replaces it),
+      // and if that was somewhere other than the seat it has just been dragged towards, walk it
+      // back there immediately. anims.play is called with ignoreIfPlaying, and the direction is
+      // the one it was already walking in, so the animation is simply never seen to change.
+      const aim = this.aimed.get(a.id);
+      // Deliberately compared against the OLD seat: when the aim WAS the seat and a relayout has
+      // just moved it, apply() has already walked the sprite to the new one and re-aiming at the
+      // old point would be the flicker rather than the fix. update() picks that case up next frame
+      // from the fresh position, which is exactly what it is there for.
+      const away = !!aim && (aim.x !== s.agent.position.x || aim.y !== s.agent.position.y);
+      s.apply(a);
+      if (away && aim) s.walkTo(aim.x, aim.y);
+    }
+    // Whatever just happened to the sprite, this layer's record of where it sent it is no longer
+    // something it can rely on, so drop it and let the next frame decide again from current state.
     this.aimed.delete(a.id);
     this.refreshOverlay(s);
   }
@@ -121,6 +151,7 @@ export class AgentLayer {
     // goes would leak one entry in each per appearance over a long-running world.
     this.aimed.delete(id);
     this.lastActivity.delete(id);
+    this.releaseStandSlot(id);
     // Keep the overlay item (name/bubble) visible until the walk-out tween actually finishes
     // and the sprite is destroyed, so a departing agent doesn't lose its label mid-walk. Guard
     // the eventual removal with shouldRemoveOverlay so a stale callback (the id reappeared while
@@ -155,6 +186,40 @@ export class AgentLayer {
   // A note can be deleted while an agent is still reading it, so this is allowed to find nothing:
   // destinationFor falls back to the seat rather than throwing.
   private noteAt(id: string): Position | undefined { return this.store.note(id)?.position; }
+
+  /**
+   * The stand slot this agent holds among everyone sharing its room, claimed on first sight and
+   * kept until it leaves. See standSlots above, and the fan comment in props.ts.
+   *
+   * Called every frame for every sprite, which is why the found case is a bare indexOf over an
+   * array of at most a handful of entries and nothing else: the claim itself only ever runs once
+   * per agent.
+   */
+  private standSlotFor(a: Agent, cubicle: Cubicle | undefined): number {
+    const key = cubicle?.projectId ?? '';
+    const held = this.standSlots.get(key)?.indexOf(a.id) ?? -1;
+    if (held >= 0) return held;
+    // A fresh claim, so let go of anything this id still holds elsewhere: a session whose cwd
+    // moves into (or out of) a configured project changes rooms, and a slot nobody can reuse would
+    // otherwise sit reserved in the room it left for as long as the page is open. Done BEFORE the
+    // table for this room is created, because releasing also prunes rooms that have gone empty and
+    // a brand new empty table is trivially one of those.
+    this.releaseStandSlot(a.id);
+    let slots = this.standSlots.get(key);
+    if (!slots) { slots = []; this.standSlots.set(key, slots); }
+    return claimStandSlot(slots, a.id);
+  }
+
+  /** Gives up whatever slot this id holds, in whichever room holds it, and forgets a room once it
+   *  is empty -- both of these maps are keyed by things that come and go, and nothing else prunes
+   *  them. */
+  private releaseStandSlot(id: string) {
+    for (const [key, slots] of this.standSlots) {
+      const i = slots.indexOf(id);
+      if (i >= 0) slots[i] = null;
+      if (slots.every((s) => s === null)) this.standSlots.delete(key);
+    }
+  }
 
   /**
    * The activity to place this agent by, which is its own while it has one and its last one for a
@@ -233,7 +298,8 @@ export class AgentLayer {
   update(now: number, enabled: boolean): void {
     for (const s of this.sprites.values()) {
       const a = s.agent;
-      const target = destinationFor(a.position, this.effectiveActivity(a, now), this.cubicleFor(a), (id) => this.noteAt(id), now, enabled);
+      const cubicle = this.cubicleFor(a);
+      const target = destinationFor(a.position, this.effectiveActivity(a, now), cubicle, this.standSlotFor(a, cubicle), (id) => this.noteAt(id), now, enabled);
       const last = this.aimed.get(a.id);
       if (!last || last.x !== target.x || last.y !== target.y) {
         this.aimed.set(a.id, target);
@@ -245,6 +311,21 @@ export class AgentLayer {
       this.overlay.move(a.id, s.sprite.x, s.sprite.y);
     }
   }
+
+  /**
+   * Where this agent's sprite is currently headed, or undefined when nothing has aimed it yet.
+   *
+   * Exists for travel (WorldScene.travelTo). `Agent.position` is the seat and only the seat, and a
+   * working agent is up to about 130px away from it at one of its props while INTERACT_RADIUS is
+   * 48, so routing a traveller to the seat walked them to an empty chair with no sprite in range
+   * to press E on. The live `sprite.x/y` is the wrong answer too -- it is a point mid-tween, so a
+   * sprite crossing the floor to the library would send the traveller to wherever it happened to
+   * be on the frame they set off. This is neither: it is where the sprite will be standing.
+   *
+   * Undefined for the one frame after an upsert, which clears the aim so update() can decide
+   * again; travel falls back to the seat there, which is what it did for every agent before.
+   */
+  destinationOf(id: string): Position | undefined { return this.aimed.get(id); }
 
   nearest(x: number, y: number, radius: number): AgentSprite | null {
     const candidates = [...this.sprites.values()].map((s) => ({ x: s.sprite.x, y: s.sprite.y, sprite: s }));

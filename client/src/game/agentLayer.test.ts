@@ -5,6 +5,7 @@ import { Store } from '../state/store.js';
 import { Overlay } from '../ui/overlay.js';
 import { AgentLayer, pickNearest, truncateName, shouldRemoveOverlay } from './agentLayer.js';
 import { propPoint, RETURN_MS, SETTLE_MS } from './props.js';
+import { INTERACT_RADIUS } from './config.js';
 
 describe('pickNearest', () => {
   it('returns the closest item inside the radius', () => {
@@ -259,6 +260,103 @@ describe('AgentLayer motion', () => {
     // until a long-lived world has churned through thousands of sessions.
     expect((layer as any).aimed.size).toBe(0);
     expect((layer as any).lastActivity.size).toBe(0);
+    // The stand-slot table is keyed by room and holds ids, so it leaks on both axes without
+    // pruning: one reserved slot per departed session, and one table per cubicle that ever held
+    // one.
+    expect((layer as any).standSlots.size).toBe(0);
+  });
+
+  // FINDING: two agents in one project stacked on the same prop pixel and one became unreachable.
+  // cubicleFor matches on cwd, so a second session in the same repository -- and every subagent,
+  // which inherits its parent's cwd -- resolves to the same cubicle and the same three prop points.
+  // pickNearest breaks an exact tie in favour of the first sprite in map order, so the second could
+  // never be highlighted, opened with E, read or messaged while both were there, and their overlay
+  // labels sat on top of each other. See the fan comment in props.ts.
+  function crowdHarness(ids: string[], since = 0) {
+    const store = new Store();
+    const agents = ids.map((id) => agent({ id, name: id, activity: { kind: 'terminal', since } }));
+    store.state = { ...store.state, agents, cubicles: [cub] };
+    const { root, overlay } = newOverlay();
+    const scene = fakeScene();
+    return { store, root, overlay, scene, layer: new AgentLayer(scene, store, overlay) };
+  }
+
+  it('stands two agents at the same prop on two different points', () => {
+    const { layer } = crowdHarness(['a1', 'a2']);
+    layer.update(SETTLE_MS, true);
+    const first = layer.sprites.get('a1')!.sprite;
+    const second = layer.sprites.get('a2')!.sprite;
+    expect(at(second)).not.toEqual(at(first));
+    // Both are still AT the terminal, not scattered: near enough that the prop is what explains
+    // where each of them is standing.
+    for (const s of [first, second]) {
+      expect(Math.hypot(s.x - propPoint(cub, 'terminal').x, s.y - propPoint(cub, 'terminal').y)).toBeLessThan(TILE);
+    }
+  });
+
+  it('lets the interaction radius pick either of two agents at one prop, which is the whole point', () => {
+    const { layer } = crowdHarness(['a1', 'a2']);
+    layer.update(SETTLE_MS, true);
+    const first = layer.sprites.get('a1')!.sprite;
+    const second = layer.sprites.get('a2')!.sprite;
+    // Standing on top of each of them in turn. With both on one pixel, pickNearest returned the
+    // first sprite in map order for BOTH of these, and the second agent was unreachable.
+    expect(layer.nearest(first.x, first.y, INTERACT_RADIUS)?.id).toBe('a1');
+    expect(layer.nearest(second.x, second.y, INTERACT_RADIUS)?.id).toBe('a2');
+  });
+
+  it('does not move an agent that is already standing when a neighbour arrives or leaves', () => {
+    const { store, layer } = crowdHarness(['a1', 'a2', 'a3']);
+    layer.update(SETTLE_MS, true);
+    const first = layer.sprites.get('a1')!.sprite;
+    const third = layer.sprites.get('a3')!.sprite;
+    const before = { first: at(first), third: at(third) };
+
+    // The middle one leaves, and a fourth arrives to take the freed slot. An index into a sorted
+    // list, or anything else recomputed from who happens to be present, would shuffle the two
+    // still standing there; a sticky slot does not.
+    store.apply({ type: 'agent:remove', id: 'a2' });
+    store.apply({ type: 'agent:upsert', agent: agent({ id: 'a4', name: 'a4', activity: { kind: 'terminal', since: 0 } }) });
+    layer.update(SETTLE_MS + 16, true);
+
+    expect(at(first)).toEqual(before.first);
+    expect(at(third)).toEqual(before.third);
+    expect(at(layer.sprites.get('a4')!.sprite)).not.toEqual(before.first);
+    expect(at(layer.sprites.get('a4')!.sprite)).not.toEqual(before.third);
+  });
+
+  // FINDING: an upsert landing while a sprite is away flipped its facing for a frame.
+  // AgentSprite.apply walks the sprite back to its seat whenever the server position differs from
+  // where it stands, and walkTo recomputes the direction from the reversed delta and plays the
+  // matching walk animation. Dropping the aim so the NEXT frame put it right still left that one
+  // frame drawn, and upserts land about once a second, so a 2.5 second library walk showed two or
+  // three visible direction flips.
+  it('re-aims at the prop inside the upsert itself, before any frame is drawn from the seat walk', () => {
+    const { store, layer } = motionHarness(busy(0));
+    layer.update(SETTLE_MS, true);
+    const prop = propPoint(cub, 'terminal');
+    const seat = agent().position;
+    const aims = aimSpy(layer, 'a1');
+
+    store.apply({ type: 'agent:upsert', agent: agent({ activity: { kind: 'terminal', since: 0 } }) });
+
+    // apply()'s own walk home is still made -- this does not change AgentSprite -- but it is
+    // overridden in the same tick, so the last thing the sprite was told during the upsert is the
+    // prop it was already walking to, and the animation never has a frame to play the turn on.
+    expect(aims).toEqual([seat, prop]);
+  });
+
+  // The mirror case, and the reason the correction is compared against the OLD seat rather than
+  // simply reapplied: when the aim WAS the seat and a relayout moves it, apply() has already
+  // walked the sprite to the new seat and re-aiming at the old point would BE the flicker.
+  it('leaves a seated agent alone when a relayout moves its seat', () => {
+    const { store, layer } = motionHarness(agent());
+    layer.update(SETTLE_MS, true);
+    const aims = aimSpy(layer, 'a1');
+    const moved = { x: TILE * 9, y: 300 };
+
+    store.apply({ type: 'agent:upsert', agent: agent({ position: moved }) });
+    expect(aims).toEqual([moved]);
   });
 
   // The freeze toggle (Task 7) is tested end to end for its button and its preference elsewhere;

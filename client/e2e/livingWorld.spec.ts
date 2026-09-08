@@ -74,7 +74,7 @@ const MOVED_THRESHOLD = 20;
 // fixture agent back the way it found it, because nothing here ever changed it for anyone but this
 // test's own page.
 test.describe('living world motion', () => {
-  test('a terminal activity holds the seat through settle, walks to the prop once settled, and returns once withdrawn', async ({ page }) => {
+  test('an agent walks to its prop once an activity has arrived, and walks back once it is withdrawn', async ({ page }) => {
     await ready(page);
     const seat = FIXTURE_SEAT;
 
@@ -82,8 +82,13 @@ test.describe('living world motion', () => {
     // so this is a fresh sighting and has to serve SETTLE_MS same as a real transcript poll would.
     await setActivity(page, { kind: 'terminal' });
 
-    // Immediately after the activity lands, the settle window has not elapsed yet, so the sprite
-    // is still sitting in its seat. This is the "at its seat immediately" half of the brief.
+    // The sprite has not moved yet. This is CONTINUITY, not a proof of SETTLE_MS: the read is a
+    // round trip after the send, so all it can honestly say is that the agent was still in its
+    // chair a moment after the activity landed -- with SETTLE_MS set to zero the walk would still
+    // be a tween of up to 2500ms and this read would still find the sprite here. SETTLE_MS itself
+    // is pinned by the unit tests in props.test.ts and agentLayer.test.ts, at both edges of the
+    // window and against a clock the test owns. What this spec is for is the thing no unit test
+    // can see: that a real page, driven by a real websocket, actually moves the sprite.
     expect(await agentSpritePos(page)).toEqual(seat);
 
     // Polled rather than slept out for exactly SETTLE_MS: the walk itself is a tween that takes
@@ -98,8 +103,12 @@ test.describe('living world motion', () => {
     // sends once a tool stops and nothing has started yet.
     await setActivity(page);
 
-    // RETURN_MS holds the sprite at the prop for a while after the activity ends, so it must not
-    // have snapped home the instant the withdrawal landed.
+    // Still out at the prop. The mirror of the read above, and honest about the same limit: this
+    // does not demonstrate RETURN_MS. Even with RETURN_MS set to zero the walk home is a tween of
+    // up to 2500ms (AgentSprite.walkTo), so the sprite would be nowhere near its seat at this
+    // instant either way. The linger's actual timing is pinned by agentLayer.test.ts, which drives
+    // the clock directly. Kept because it is still worth knowing that a withdrawal does not
+    // teleport the sprite home.
     expect(distanceFrom(await agentSpritePos(page), seat)).toBeGreaterThan(MOVED_THRESHOLD);
 
     await expect.poll(

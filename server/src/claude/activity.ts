@@ -36,9 +36,20 @@ export function activityFrom(last: Entry | null): RawActivity | undefined {
   if (!tool?.toolName) return undefined;
   const kind = KIND_BY_TOOL[tool.toolName];
   if (!kind) return undefined;
-  // Only a string is a path. A tool input is whatever the model sent, so `file_path` can be
-  // missing, or a number, and the layout is about to compare this against real vault paths.
+  // Only a string is a path. A tool input is whatever the model sent, so the key can be missing,
+  // or a number, and the layout is about to compare this against real vault paths.
+  //
+  // Two keys, because the file tools do not agree on one: Read, Edit and Write send `file_path`,
+  // and NotebookEdit sends `notebook_path`. Reading only `file_path` meant NotebookEdit could
+  // never produce the `library` walk the README promises for it -- it landed at the filing cabinet
+  // with no path attached, whatever notebook it was editing. The tool's own name is deliberately
+  // not switched on here: the pair is checked for every `files` tool, so a tool added to
+  // KIND_BY_TOOL later gets whichever of the two it happens to send with no second edit needed.
   const input = (tool.toolInput ?? {}) as Record<string, unknown>;
-  const path = kind === 'files' && typeof input.file_path === 'string' ? input.file_path : undefined;
+  // The first of the two that is actually a string, rather than the first that is merely present:
+  // a `file_path` of 42 must not shadow a usable `notebook_path` sitting beside it.
+  const path = kind === 'files'
+    ? ([input.file_path, input.notebook_path].find((v) => typeof v === 'string') as string | undefined)
+    : undefined;
   return path ? { kind, path } : { kind };
 }

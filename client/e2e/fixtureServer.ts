@@ -27,6 +27,13 @@ const state: WorldState = {
   // stays clear of the library divider at x=23. The agent's seat is left exactly where it was: the
   // walk to a prop is a straight tween with no pathfinding (AgentSprite.walkTo), so the seat does
   // not need to sit inside this room for the walk itself to work.
+  //
+  // 6 by 9 is deliberately SMALLER than the only room the server ever emits (CUB_W 13 by CUB_H 16,
+  // server/src/layout.ts), and it stays that way on purpose. props.ts used to place its furniture
+  // at hand-tuned tile counts measured against the server's height alone, which put this room's
+  // `search` prop below its own bottom wall, where CubicleLayer duly drew it. The offsets are now
+  // fractions of the room's interior, so any size works; this fixture is the second size that
+  // proves it, alongside the two rooms props.test.ts describes.
   cubicles: [{ projectId: '/w/demo', x: 17, y: 10, w: 6, h: 9, doorX: 20, doorY: 18 }],
   links: [], parseFailures: 0, map: { width: 51, height: 20, dividerX: 23 },
 };

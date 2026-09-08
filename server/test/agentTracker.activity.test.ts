@@ -17,9 +17,9 @@ const assistantRead = JSON.stringify({
 });
 
 // A Bash call marked end_turn. Real transcripts do not really shape a message this way, but it is
-// the only way to prove the finishedSub guard in toAgent actually does the suppressing, rather than
-// the test passing by accident because activityFrom already returns undefined for a plain end-turn
-// text block (as it does for L.assistantText).
+// the only way to prove toAgent's own suppression actually does the suppressing, rather than the
+// test passing by accident because activityFrom already returns undefined for a plain end-turn text
+// block (as it does for L.assistantText).
 const assistantToolUseEndTurn = JSON.stringify({
   type: 'assistant', timestamp: '2026-09-02T01:32:44.809Z', gitBranch: 'staging', sessionId: 's1',
   message: { model: 'claude-fable-5-1', role: 'assistant', stop_reason: 'end_turn',
@@ -101,6 +101,35 @@ describe('AgentTracker activity', () => {
     expect(t.agents()[0].activity).toEqual({ kind: 'terminal', since: T0 });
   });
 
+  // FINDING: a session that stopped mid-tool stood at its prop indefinitely.
+  //
+  // ingest() returns early the moment no new lines arrived, so t.activity is only ever recomputed
+  // when the transcript grows, and only a new non-tool entry clears it. A session whose last line
+  // is an assistant tool_use and which then goes quiet -- Ctrl-C'd, crashed, or waiting on
+  // something that never comes -- kept reporting that tool for as long as its registry entry lived.
+  // The client cannot fix that on its own: its RETURN_MS linger measures the activity leaving the
+  // wire, and this one never left. The design document says the opposite in as many words: an agent
+  // that finished ten minutes ago is sitting down, not standing at a filing cabinet forever.
+  it('takes the activity off a session that has gone quiet, however its transcript ended', async () => {
+    const home = await makeClaudeHome();
+    const clock = { now: T0 };
+    await writeSession(home, CWD, 's1', [L.userPrompt, L.assistantToolUse], T0);
+    const t = tracker(home, clock, new Set());
+    await t.poll();
+    expect(t.agents()[0].status).toBe('working');
+    expect(t.agents()[0].activity).toEqual({ kind: 'terminal', since: T0 });
+
+    // Past idleAfterMs with nothing appended, and nothing ever will be, which is what makes this
+    // unfixable downstream: it is the exact shape a Ctrl-C'd session leaves behind. Reproduced by
+    // execution before the fix at 200 seconds, still reporting {kind:'terminal', since: T0}
+    // alongside a status of 'idle'.
+    clock.now = T0 + 200_000;
+    await t.poll();
+    const quiet = t.agents()[0];
+    expect(quiet.status).toBe('idle');
+    expect(quiet.activity).toBeUndefined();
+  });
+
   it('gives a finished subagent no activity, whatever its last tool block said', async () => {
     // The same rule the status derivation already applies at the attach point: a finished subagent
     // is done. Without it, every subagent that ever ran would stand at a prop forever, because
@@ -115,8 +144,8 @@ describe('AgentTracker activity', () => {
     expect(sub.activity).toEqual({ kind: 'terminal', since: T0 });
 
     // Past the grace period with nothing new appended: the transcript never changes again, so the
-    // only thing that can clear the activity is the finishedSub guard in toAgent, not a fresh
-    // ingest() call.
+    // only thing that can clear the activity is toAgent's status gate (which this subagent now
+    // fails, its status having been forced to 'finished' just above it), not a fresh ingest() call.
     clock.now = T0 + 60001;
     await t.poll();
     const finished = t.agents().find((a) => a.id === 's1/a1b2c3')!;
