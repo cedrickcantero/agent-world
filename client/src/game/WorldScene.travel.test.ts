@@ -28,9 +28,19 @@ const at = (tx: number, ty: number) => ({ x: tx * TILE + TILE / 2, y: ty * TILE 
  * filling in those collaborators is what makes the routing decision testable at all: the choice of
  * WHICH point to route to is the whole of finding 5, and no pure module sees it.
  */
-function harness(opts: { agents: Agent[]; spritePositions: Record<string, { x: number; y: number }>; avatar: { x: number; y: number } }) {
+function harness(opts: {
+  agents: Agent[];
+  spritePositions: Record<string, { x: number; y: number }>;
+  avatar: { x: number; y: number };
+  // Where AgentLayer has aimed each sprite, which is what travelTo actually routes to. Absent for
+  // every test that predates props, which is the same thing as an agent that has never been sent
+  // anywhere: travelTo then falls back to the seat, exactly as it always did.
+  destinations?: Record<string, { x: number; y: number }>;
+  notes?: { position: { x: number; y: number } }[];
+}) {
   const store = new Store();
   store.state.agents = opts.agents;
+  if (opts.notes) store.state.notes = opts.notes as never;
   // A floor big enough to walk across, with no divider column in the way (dividerX -1 matches no
   // tile) so the routing assertions are about the target point and nothing else.
   store.state.map = { width: 40, height: 20, dividerX: -1 };
@@ -38,6 +48,7 @@ function harness(opts: { agents: Agent[]; spritePositions: Record<string, { x: n
   scene.store = store;
   scene.agentLayer = {
     sprites: new Map(Object.entries(opts.spritePositions).map(([id, p]) => [id, { sprite: { x: p.x, y: p.y } }])),
+    destinationOf: (id: string) => opts.destinations?.[id],
   };
   scene.avatarRef = { position: opts.avatar };
   scene.walker = { walk: vi.fn(), cancel: vi.fn() };
@@ -64,6 +75,43 @@ describe('WorldScene.travelTo', () => {
     const path = walker.walk.mock.calls[0][0];
     // One tile short of the settled tile, which is what puts the avatar inside INTERACT_RADIUS.
     expect(path.at(-1)).toEqual({ x: 19, y: 10 });
+  });
+
+  // The second half of the same promise, and the reason it went stale: agents no longer stay in
+  // their chairs while they work, they cross the room to a prop (client/src/game/props.ts). The
+  // props are about 130px from the seat and INTERACT_RADIUS is 48, so routing to the seat walked
+  // you to a chair with nothing in range -- the panel still opened, so it degraded rather than
+  // failed, which is exactly why nothing noticed.
+  it('routes to where the agent is headed, not to the chair it left', () => {
+    const { scene, walker } = harness({
+      agents: [agent({ id: 'a1', position: at(20, 10) })],
+      spritePositions: { a1: at(20, 10) },
+      destinations: { a1: at(20, 4) },
+      avatar: at(2, 10),
+    });
+    scene.travelTo('a1');
+    const path = walker.walk.mock.calls[0][0];
+    expect(path.at(-1)).toEqual({ x: 20, y: 5 });
+  });
+
+  // A `library` walk parks the sprite ON a shelf, and pathfindingBlockedTiles unions every note
+  // position into the wall set, so findPath refuses a goal there outright. Without clearing the
+  // goal tile the one destination this whole feature calls worth crossing the map for would be the
+  // one destination travel could not reach, silently dropping to the old camera-only pan.
+  it('reaches an agent standing at a shelf, whose tile is blocked ground', () => {
+    const shelf = at(20, 4);
+    const { scene, walker, lookAt } = harness({
+      agents: [agent({ id: 'a1', position: at(20, 10) })],
+      spritePositions: { a1: shelf },
+      destinations: { a1: shelf },
+      notes: [{ position: shelf }],
+      avatar: at(2, 10),
+    });
+    scene.travelTo('a1');
+    expect(lookAt).not.toHaveBeenCalled();
+    const path = walker.walk.mock.calls[0][0];
+    // One tile short of the shelf, so the avatar lands beside it rather than inside it.
+    expect(path.at(-1)).toEqual({ x: 20, y: 5 });
   });
 
   it('opens the agent panel on arrival', () => {

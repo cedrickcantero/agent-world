@@ -37,6 +37,35 @@ describe('Overlay.set', () => {
   });
 });
 
+describe('Overlay.move', () => {
+  // AgentLayer calls this once per frame for every agent, so it must move the point and touch
+  // nothing else: going through set() would rewrite the name, bubble and class of every label on
+  // every frame purely to change two numbers.
+  it('moves an item without disturbing its name or bubble', () => {
+    const root = newRoot();
+    const overlay = new Overlay(root);
+    overlay.set('a1', { x: 10, y: 20, name: 'agent', bubble: 'thinking', cls: 'sub' });
+
+    overlay.move('a1', 111, 222);
+    overlay.layout({ worldView: { x: 0, y: 0 }, zoom: 1, width: 800, height: 600 } as any);
+
+    const el = root.querySelector('.ov') as HTMLElement;
+    expect(el.style.transform).toBe('translate(111px, 222px)');
+    expect((root.querySelector('.ov .name') as HTMLElement).textContent).toBe('agent');
+    expect((root.querySelector('.ov .bubble') as HTMLElement).textContent).toBe('thinking');
+    expect(el.className).toBe('ov sub');
+  });
+
+  // A sprite can outlive its overlay item: a departing agent's item is removed when its walk-out
+  // tween finishes. A per-frame caller must not have to track that to avoid resurrecting a label.
+  it('ignores an unknown id rather than creating an item for it', () => {
+    const root = newRoot();
+    const overlay = new Overlay(root);
+    expect(() => overlay.move('ghost', 5, 5)).not.toThrow();
+    expect(root.querySelector('.ov')).toBeNull();
+  });
+});
+
 describe('scaledNameWidth', () => {
   it('scales with zoom: the same spacing yields a wider cap at a higher zoom', () => {
     const at1 = scaledNameWidth(32, 1.0);

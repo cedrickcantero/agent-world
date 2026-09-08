@@ -1,7 +1,7 @@
 import { WebSocketServer } from 'ws';
 import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
-import { CONTROL_MESSAGE_TYPES, type ClientMessage, type ServerMessage, type SessionSummary, type WorldState } from '@agent-world/shared';
+import { CONTROL_MESSAGE_TYPES, type Activity, type ActivityKind, type ClientMessage, type ServerMessage, type SessionSummary, type WorldState } from '@agent-world/shared';
 
 const TILE = 32;
 const FIXTURE_AGENT_ID = 'sess1';
@@ -14,7 +14,27 @@ const state: WorldState = {
   notes: [{ id: 'Notes/overview', vaultId: 'Notes', title: 'overview', folder: '', relPath: 'overview.md', frontmatter: { type: 'hub' }, position: { x: 25 * TILE + TILE / 2, y: 5 * TILE + TILE / 2 } }],
   vaults: [{ id: 'Notes', name: 'Notes', path: '/v/Notes', noteCount: 1 }],
   desks: [{ id: '/w/demo', name: 'demo', path: '/w/demo', position: { x: 6 * TILE + TILE / 2, y: 2 * TILE + TILE / 2 } }],
-  cubicles: [],
+  // A single cubicle for the fixture's own project, so an activity sent through the agent:send
+  // branch below has a real room to place its prop in: propPoint/destinationFor (client/src/game/
+  // props.ts) fall back to the seat with no cubicle, which would make every motion assertion in
+  // livingWorld.spec.ts pass against a sprite that never actually moved.
+  //
+  // Placed at x 17-22, y 10-18 rather than around the fixture agent's own seat (tile 2,4) or the
+  // avatar's spawn point (tile 3,2): a cubicle's wall ring is real collision (WorldScene.buildMap
+  // and CubicleLayer both read it via blockedTiles), and this rectangle deliberately avoids every
+  // tile another spec already spawns on or clicks -- the avatar's spawn (3,2), the desk (6,2), and
+  // clickToMove.spec.ts's clicked floor tiles (12,9), (16,9) and the border check at (0,5). It also
+  // stays clear of the library divider at x=23. The agent's seat is left exactly where it was: the
+  // walk to a prop is a straight tween with no pathfinding (AgentSprite.walkTo), so the seat does
+  // not need to sit inside this room for the walk itself to work.
+  //
+  // 6 by 9 is deliberately SMALLER than the only room the server ever emits (CUB_W 13 by CUB_H 16,
+  // server/src/layout.ts), and it stays that way on purpose. props.ts used to place its furniture
+  // at hand-tuned tile counts measured against the server's height alone, which put this room's
+  // `search` prop below its own bottom wall, where CubicleLayer duly drew it. The offsets are now
+  // fractions of the room's interior, so any size works; this fixture is the second size that
+  // proves it, alongside the two rooms props.test.ts describes.
+  cubicles: [{ projectId: '/w/demo', x: 17, y: 10, w: 6, h: 9, doorX: 20, doorY: 18 }],
   links: [], parseFailures: 0, map: { width: 51, height: 20, dividerX: 23 },
 };
 
@@ -107,6 +127,38 @@ wss.on('connection', (ws) => {
     // decided-prompt UI clears the same way it would against the real server.
     if (m.type === 'agent:permission') {
       ws.send(JSON.stringify({ type: 'agent:permission:resolved', agentId: m.agentId, requestId: m.requestId } satisfies ServerMessage));
+    }
+    // agent:send's real job is forwarding `text` to a live agent's stdin, which this fixture has
+    // none of; reused instead as livingWorld.spec.ts's own trigger for putting an activity on the
+    // fixture agent, or taking it off, the same way agent:watch above is reused as this file's
+    // trigger for a canned event rather than actually registering a watch. `text` is not chat text
+    // here: it is a small JSON payload (kind, and for a library activity noteId), because
+    // agent:send's own shape has exactly one string field to carry anything in, and an empty
+    // string means "no activity", the withdrawn half of what livingWorld.spec.ts needs.
+    //
+    // Sends a COPY of the agent, with `state.agents` itself left untouched, and answers only on
+    // this connection (ws.send, not a broadcast). Both matter for the same reason: this fixture
+    // server is one process shared by the whole Playwright run, `wss.on('connection')` sends every
+    // NEW connection a snapshot built straight off `state`, and workers run test FILES concurrently
+    // by default. Mutating the shared agent, even briefly, is a live window a slower test in another
+    // worker can connect straight into and inherit -- not "another spec sees this agent move", which
+    // a broadcast would also cause, but the sneakier failure this shipped with first: another spec's
+    // own fresh page loads with the fixture agent already mid-activity, before that spec has done
+    // anything at all. The client's own store, once it has this agent, never asks the server for it
+    // again, so a copy sent only to the one connection that asked is everything this test needs.
+    //
+    // `since` defaults to Date.now(), computed here rather than ever hardcoded, so the settle
+    // window this drives behaves the same today as it will months from now; a spec that wants to
+    // see a walk without waiting SETTLE_MS or RETURN_MS out in real time sends its own `since`
+    // already in the past instead.
+    if (m.type === 'agent:send') {
+      const agent = state.agents.find((a) => a.id === m.agentId);
+      if (agent) {
+        const payload = m.text ? (JSON.parse(m.text) as { kind: ActivityKind; noteId?: string; since?: number }) : null;
+        const activity: Activity | undefined = payload ? { kind: payload.kind, noteId: payload.noteId, since: payload.since ?? Date.now() } : undefined;
+        ws.send(JSON.stringify({ type: 'agent:upsert', agent: { ...agent, activity } } satisfies ServerMessage));
+      }
+      return;
     }
     // Presence is reported constantly by a live page. The fixture answers nothing, which is exactly
     // what the real server does with it, but it does record what arrived (see presenceLog above),

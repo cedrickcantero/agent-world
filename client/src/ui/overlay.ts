@@ -61,6 +61,18 @@ export class Overlay {
     rec.bubble.className = `bubble ${item.bubbleClass ?? ''}`;
   }
 
+  // Move an existing item's world point without rebuilding it. AgentLayer.update() runs once per
+  // frame for every agent, and routing that through set() would rewrite the name, the bubble, the
+  // className and the title on all of them every frame just to change two numbers. An unknown id
+  // is deliberately a no-op rather than an implicit create: an overlay item can be gone while its
+  // owner still exists (a departing agent's item is removed when its walk-out finishes), and a
+  // per-frame caller should not have to track that to avoid resurrecting a dead label.
+  move(id: string, x: number, y: number) {
+    const rec = this.items.get(id);
+    if (!rec) return;
+    rec.item.x = x; rec.item.y = y;
+  }
+
   remove(id: string) { const r = this.items.get(id); if (r) { r.el.remove(); this.items.delete(id); } }
 
   setHint(text: string | null, x = 0, y = 0) {

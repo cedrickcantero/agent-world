@@ -1,5 +1,5 @@
 import Phaser from 'phaser';
-import { TILE, type MapDimensions } from '@agent-world/shared';
+import { TILE, type MapDimensions, type Position } from '@agent-world/shared';
 import type { Store } from '../state/store.js';
 
 const W = 220, H = 120;
@@ -87,7 +87,24 @@ export class Minimap {
   private frame: HTMLDivElement;
   private onResize: () => void;
 
-  constructor(private scene: Phaser.Scene, private store: Store) {
+  /**
+   * `agentPointAt` reports where an agent's SPRITE currently is, which is not the same thing as
+   * where the layout seated it. Injected as a function rather than by handing the minimap the
+   * agent layer, so this class keeps knowing nothing about Phaser sprites and stays constructible
+   * from a test with no layer at all; it defaults to knowing nothing, in which case every dot
+   * falls back to the seat exactly as it used to.
+   *
+   * Without it the minimap drew every agent in its chair. That was right while sprites never
+   * moved. It is wrong now for the one destination the whole feature says is worth crossing the
+   * map for: a `library` walk puts a session at the shelf of the note it is reading, on the far
+   * side of the divider, and the dot stayed in the cubicle -- so the headline case was invisible
+   * on the one view of the world where position, rather than a speech bubble, is all you have.
+   */
+  constructor(
+    private scene: Phaser.Scene,
+    private store: Store,
+    private agentPointAt: (id: string) => Position | undefined = () => undefined,
+  ) {
     this.cam = scene.cameras.add(0, 0, W, H, false, 'minimap').setBackgroundColor(BG);
     this.dots = scene.add.graphics().setDepth(50);
     scene.cameras.main.ignore(this.dots);
@@ -120,7 +137,14 @@ export class Minimap {
     const z = this.cam.zoom;
     const r = Math.max(2, 3 / z);
     for (const n of this.store.state.notes) { g.fillStyle(0x5a4a2a, 1); g.fillRect(n.position.x - r, n.position.y - r, r * 2, r * 2); }
-    for (const a of this.store.state.agents) { g.fillStyle(dotColorFor(a.status, this.store.events.unreadFor(a.id)), 1); g.fillCircle(a.position.x, a.position.y, r * 1.4); }
+    // The sprite's own point where there is one, the seat otherwise: an agent walking out of the
+    // world has already been dropped from the sprite map while its leaving tween finishes, and a
+    // brand new agent is drawn from the snapshot before the layer has built anything for it.
+    for (const a of this.store.state.agents) {
+      const p = this.agentPointAt(a.id) ?? a.position;
+      g.fillStyle(dotColorFor(a.status, this.store.events.unreadFor(a.id)), 1);
+      g.fillCircle(p.x, p.y, r * 1.4);
+    }
     g.fillStyle(0xffffff, 1); g.fillRect(avatar.x - r * 1.5, avatar.y - r * 1.5, r * 3, r * 3);
     // What the main camera is looking at. Drawn last so it sits over the dots, and drawn always,
     // not only while the camera is detached: the box is how you tell the two apart at a glance,

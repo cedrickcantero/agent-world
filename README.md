@@ -365,6 +365,64 @@ live session's own `cwd` exactly as the session registry states it. They are nev
 the encoded directory names Claude Code uses under `$CLAUDE_HOME/projects` (every `/` replaced
 with `-`): that encoding is lossy and cannot be reliably turned back into a real path.
 
+## Motion
+
+A session's sprite is not fixed to its seat once it is actually running a tool: it crosses its own
+cubicle to a small piece of furniture that stands for the kind of work, and walks back once the tool
+stops. Three props stand in the column between the room's left wall and its desk, the one column the
+seat layout above never places a seat in: a green marker for `Bash` (terminal), a blue one for
+`Read`, `Edit`, `Write` and `NotebookEdit` (files), and an amber one for `Grep` and `Glob` (search).
+A tool with no entry in that table, `WebFetch` chief among them, leaves the session seated: there is
+no honest piece of scenery for fetching a URL, and inventing one would claim more than the office
+actually knows about what is happening.
+
+One of those four tools is a special case. `Read`, `Edit`, `Write` and `NotebookEdit` on a path that
+resolves to a note already in a tracked vault does not walk the session to its cubicle's own files
+prop; it walks the session across the whole map to the shelf holding that note, the same shelf the
+library already draws for everyone else. The true scenery for editing a note is the note itself, not
+a filing cabinet standing in for it, and a note being opened or saved is exactly the same signal a
+live vault edit already sends the library layer.
+
+The walk does not start the instant a tool does. A session that changes tools every few seconds,
+which is most of them most of the time, would otherwise flicker between its seat and three different
+props inside a single second, so an activity has to hold for `SETTLE_MS` before it is worth crossing
+the room for, and once it stops the sprite lingers at the prop for `RETURN_MS` rather than walking
+home and straight back out for a one line reply sandwiched between two calls of the same tool. Both
+are two second multiples (`SETTLE_MS` is 2 seconds, `RETURN_MS` is 4) and both are exported from
+`client/src/game/props.ts`, the one place that owns them.
+
+Two sessions in one repository share a cubicle, and so does every subagent, which inherits its
+parent's working directory. They do not share a pixel: each agent claims a place to stand in its own
+room and keeps it for as long as it is there, so a session and its subagent both running `Bash`
+stand beside each other at the same terminal and either one can be highlighted, opened, read or
+messaged. Two agents in the SAME room reading the same note stand apart at its shelf too, though
+two in different rooms still share that shelf's own point: a place to stand is claimed per room,
+and a shelf belongs to no room. This is the same problem the desk seating above solves, one
+layer up, and the shelf case is only half solved.
+
+An agent that stops mid-tool is not left standing at the prop. The server only shows an activity
+while the session is actually working, so a session that is Ctrl-C'd, crashes, or simply goes quiet
+holding a tool open sits back down rather than standing at a filing cabinet forever under an "idle"
+speech bubble.
+
+None of this moves the seat. `Agent.position`, the field the server actually assigns, never changes:
+a prop is a second destination the client alone computes and sends the sprite to and recalls it
+from, every frame, laid on top of a seat the layout never stops owning. A relayout, a note deleted
+mid read, or the freeze toggle below all just change next frame's answer to "where does this sprite
+belong," never where the session itself actually is.
+
+What does follow the sprite is anything whose job is to point at it. Travelling to an agent (a
+roster row, `N`, a desktop notification's click) walks you to wherever that agent is headed this
+frame rather than to its chair, because the one promise travel makes is that you arrive close enough
+for `E` to work on what you went to see. The minimap dots read the same way, so a session that has
+walked across the map to the library shows up in the library, which is the whole reason that walk is
+worth taking.
+
+The `freeze` button in the top bar turns all of this off at once: every sprite walks back to its
+seat and sits there regardless of what any session is doing, the whole office holding still rather
+than one agent at a time. It reads `unfreeze` while motion is off, and, like the mute toggle beside
+it, the choice persists in this browser across a reload.
+
 ## Library legibility
 
 At real scale, a couple hundred notes and a couple thousand wikilinks in one vault, showing every

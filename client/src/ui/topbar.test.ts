@@ -199,6 +199,62 @@ describe('TopBar: mute button', () => {
   });
 });
 
+describe('TopBar: motion button', () => {
+  const state = (agents: any[] = []): WorldState =>
+    ({ agents, notes: [], vaults: [], desks: [], cubicles: [], links: [], parseFailures: 0, map: { width: 51, height: 20, dividerX: 23 } });
+
+  function setup() {
+    const root = document.createElement('div');
+    document.body.appendChild(root);
+    const store = new Store();
+    const onToggleMotion = vi.fn();
+    const isMotionEnabled = vi.fn(() => true);
+    const bar = new TopBar(root, store, () => {}, undefined, { onToggleMotion, isMotionEnabled });
+    return { root, store, onToggleMotion, isMotionEnabled, bar, cleanup: () => { bar.destroy(); root.remove(); } };
+  }
+
+  it('has no motion button when nothing supplies the callback', () => {
+    const root = document.createElement('div');
+    document.body.appendChild(root);
+    const store = new Store();
+    const bar = new TopBar(root, store, () => {});
+    store.apply({ type: 'snapshot', state: state() });
+    expect(root.querySelector('[data-motion]')).toBeNull();
+    bar.destroy();
+    root.remove();
+  });
+
+  it('shows "freeze" when isMotionEnabled() returns true', () => {
+    const { root, store, isMotionEnabled, cleanup } = setup();
+    isMotionEnabled.mockReturnValue(true);
+    store.apply({ type: 'snapshot', state: state() });
+    expect(root.querySelector('[data-motion]')!.textContent).toBe('freeze');
+    cleanup();
+  });
+
+  it('shows "unfreeze" when isMotionEnabled() returns false', () => {
+    const { root, store, isMotionEnabled, cleanup } = setup();
+    isMotionEnabled.mockReturnValue(false);
+    store.apply({ type: 'snapshot', state: state() });
+    expect(root.querySelector('[data-motion]')!.textContent).toBe('unfreeze');
+    cleanup();
+  });
+
+  it('calls onToggleMotion and flips its own label on the same click', () => {
+    // The label flip is the half that a store-event-driven render would miss, and it is why the
+    // mute button forces a render of its own. Assert the text, not just the callback.
+    const { root, store, onToggleMotion, isMotionEnabled, cleanup } = setup();
+    isMotionEnabled.mockReturnValue(true);
+    store.apply({ type: 'snapshot', state: state() });
+    expect(root.querySelector('[data-motion]')!.textContent).toBe('freeze');
+    isMotionEnabled.mockReturnValue(false);
+    (root.querySelector('[data-motion]') as HTMLButtonElement).dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    expect(onToggleMotion).toHaveBeenCalledTimes(1);
+    expect(root.querySelector('[data-motion]')!.textContent).toBe('unfreeze');
+    cleanup();
+  });
+});
+
 describe('TopBar: history button', () => {
   const state = (): WorldState =>
     ({ agents: [], notes: [], vaults: [], desks: [], cubicles: [], links: [], parseFailures: 0, map: { width: 51, height: 20, dividerX: 23 } });

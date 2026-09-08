@@ -41,6 +41,9 @@ export class WorldScene extends Phaser.Scene {
   /** Set by main.ts, which owns the roster and the event store the scene knows nothing about. */
   onOpenRoster?: () => void;
   onNextNeedy?: () => void;
+  // Injected rather than imported, so the game layer keeps knowing nothing about browser storage
+  // or the top bar. Defaults to motion on for a scene nobody wires, which is every unit test.
+  motionEnabled: () => boolean = () => true;
   // True while the camera has been sent somewhere by a minimap click and is no longer following
   // the avatar. Tracked rather than read back off the camera because Phaser exposes no "is
   // following" flag, and calling startFollow again on an already-following camera restarts its lerp
@@ -100,7 +103,14 @@ export class WorldScene extends Phaser.Scene {
     // for a cubicle wall comes from the tilemap built in buildMap() below, which marks the same
     // tiles blocked via blockedTiles() -- see cubicleLayer.ts's own doc for why.
     this.cubicleLayer = new CubicleLayer(this, this.store, this.overlay);
-    this.minimap = new Minimap(this, this.store);
+    // The minimap draws each agent where its SPRITE is, not where the layout seated it: see the
+    // Minimap constructor. Read through the layer's sprite map on demand rather than mirrored into
+    // the store, because a walking sprite's position is a rendering detail the store deliberately
+    // never learns (see the spec: Agent.position stays the seat).
+    this.minimap = new Minimap(this, this.store, (id) => {
+      const s = this.agentLayer.sprites.get(id);
+      return s ? { x: s.sprite.x, y: s.sprite.y } : undefined;
+    });
     this.store.on((e) => { if (e.type === 'snapshot' || e.type === 'map') this.buildMap(this.store.state.map); });
     this.buildMap(this.store.state.map);
 
@@ -253,6 +263,9 @@ export class WorldScene extends Phaser.Scene {
     // onMovementKey above; this call is what stops a walk when a text field takes focus instead.
     this.walker.update();
     this.minimap.update(this.avatarRef.position);
+    // Date.now() rather than Phaser's own `time`, because Activity.since is a wall clock stamp
+    // from the server and the two have to be comparable.
+    this.agentLayer?.update(Date.now(), this.motionEnabled());
 
     const { x, y } = this.avatarRef.position;
     // agentLayer.nearest() is called eagerly, but libraryLayer.nearest() (a scan of every shelf -
@@ -264,15 +277,20 @@ export class WorldScene extends Phaser.Scene {
       this.highlighted?.setHighlight(false);
       this.highlighted = near;
       near?.setHighlight(true);
-      if (near instanceof AgentSprite) this.overlay.setHint(`E  open ${near.agent.name}`, near.sprite.x, near.sprite.y + TILE);
-      else if (near) this.overlay.setHint(`E  read ${near.note.title}`, near.sprite.x, near.sprite.y + TILE);
-      else this.overlay.setHint(null);
       // Only close the panel when the sprite that just left proximity is the thing it is showing:
       // a panel opened via a link click (or the "parent: X" link) is not tied to what is nearby,
       // so walking near-and-away-from something unrelated must leave it open.
       const t = this.panel?.target;
       if (t && left && t.kind === left.kind && t.id === left.id) this.panel.close();
     }
+    // Written every frame, not only on the frame the highlight changed, which is where this used
+    // to live. A highlighted agent is not a fixed point any more: it walks to a prop while it
+    // works (see props.ts), and a hint pinned to where it happened to be standing when it was
+    // first highlighted simply detached from it and drifted. A shelf never moves, so the same call
+    // costs it nothing.
+    if (near instanceof AgentSprite) this.overlay.setHint(`E  open ${near.agent.name}`, near.sprite.x, near.sprite.y + TILE);
+    else if (near) this.overlay.setHint(`E  read ${near.note.title}`, near.sprite.x, near.sprite.y + TILE);
+    else this.overlay.setHint(null);
     // JustDown is read unconditionally so the flag is always consumed on the frame the key went
     // down: skipping the read while a field has focus would leave a stale "just pressed" behind,
     // to fire the moment focus left. The result is only acted on when the user is not typing, so
@@ -354,12 +372,20 @@ export class WorldScene extends Phaser.Scene {
     // A stale row in the roster, or a notification clicked after the session ended, is a normal
     // race rather than a bug.
     if (!agent) return;
-    // The agent's SETTLED position from the store, deliberately not sprite.sprite.x/y. An
-    // AgentSprite spawns at the map edge and tweens to its desk, and re-tweens on every position
-    // change, so the sprite's live x/y during that tween is the doorway it is walking in through.
-    // Routing to that put the avatar nowhere near where the agent came to rest, which breaks the
-    // one promise travel makes: that you land inside INTERACT_RADIUS and E works on arrival.
-    const target = { x: agent.position.x, y: agent.position.y };
+    // Where the agent's sprite is HEADED, falling back to its seat.
+    //
+    // Deliberately not sprite.sprite.x/y: an AgentSprite spawns at the map edge and tweens to its
+    // desk, and re-tweens whenever it is sent somewhere, so the sprite's live x/y during a tween is
+    // the doorway it is walking in through, or a patch of floor halfway to the library. Routing to
+    // that put the avatar nowhere near where the agent came to rest.
+    //
+    // And no longer the seat alone, which is what agent.position is and all this used to read.
+    // Agents now leave their chairs for a prop while they work (see props.ts): the props are about
+    // 130px from the seat and INTERACT_RADIUS is 48, so travelling to the seat of a working agent
+    // walked you to an empty chair with nothing in range to press E on -- the panel still opened,
+    // but the promise this comment used to make, that you land inside INTERACT_RADIUS and E works
+    // on arrival, was false for every agent that was actually doing something.
+    const target = this.agentLayer.destinationOf(agentId) ?? agent.position;
     const arrive = () => {
       // Checked again on arrival, not only on departure: a session can end during the trip, and
       // opening a panel for an agent that is gone renders an empty box.
@@ -370,7 +396,16 @@ export class WorldScene extends Phaser.Scene {
       onArrive?.();
     };
     const blocked = pathfindingBlockedTiles(this.store.state.map, this.store.state.cubicles, this.store.state.notes);
-    const plan = travelPlan(tileForWorldPoint(this.avatarRef.position.x, this.avatarRef.position.y), tileForWorldPoint(target.x, target.y), blocked);
+    const goal = tileForWorldPoint(target.x, target.y);
+    // The tile the agent is standing on is not ground the avatar has to walk ON: travelPlan stops
+    // one tile short of its goal for exactly that reason, and drops the goal tile from the path it
+    // hands the walker. But an agent reading a note stands at a shelf, and pathfindingBlockedTiles
+    // unions every note position into the wall set, so findPath would refuse that goal outright
+    // (it returns null for a blocked destination) and the whole trip would fall through to the
+    // camera-only pan below. Clearing the single goal tile lets the route reach it; every one of
+    // its neighbours stays blocked, and the trim means the avatar still never steps onto it.
+    blocked.delete(`${goal.x},${goal.y}`);
+    const plan = travelPlan(tileForWorldPoint(this.avatarRef.position.x, this.avatarRef.position.y), goal, blocked);
     if (!plan) {
       // No route at all: fall back to what goToAgent used to do, so the feature degrades to looking
       // rather than to nothing happening.

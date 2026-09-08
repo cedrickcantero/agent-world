@@ -1,7 +1,8 @@
 import { EventEmitter } from 'node:events';
 import { readdir, readFile, stat } from 'node:fs/promises';
 import { basename, join } from 'node:path';
-import type { Agent, AgentStatus, TailLine, Task, WorldEvent } from '@agent-world/shared';
+import type { Activity, ActivityKind, Agent, AgentStatus, TailLine, Task, WorldEvent } from '@agent-world/shared';
+import { activityFrom } from './activity.js';
 import { parseEntry, toTailLines, type Entry } from './entry.js';
 import { deriveStatus } from './status.js';
 import { TranscriptTailer } from './tailer.js';
@@ -58,6 +59,11 @@ interface Tracked {
   finishedAt?: number;
   lastEmitted?: string;
   lastStatus?: AgentStatus;
+  /** The activity currently showing, and when its KIND last changed. Stamped in ingest(), where
+   *  the transition is actually seen, never in toAgent(): that is a read accessor reached from
+   *  agents() on every relayout, so stamping there would restamp every agent whenever any note in
+   *  the world changed, and nothing would ever hold still long enough for the client to walk. */
+  activity?: { kind: ActivityKind; path?: string; since: number };
 }
 
 export function spriteIndexFor(id: string): number {
@@ -248,6 +254,14 @@ export class AgentTracker extends EventEmitter {
       t.last = e;
       newTail.push(...toTailLines(e));
     }
+    // Stamped against the previous kind, so a run of Bash calls is one visit to the terminal
+    // rather than a new one per poll. The path is refreshed every time even when the kind holds,
+    // because an agent reading twenty files in a row is at the same filing cabinet but may have
+    // walked to the library for one of them.
+    const raw = activityFrom(t.last);
+    if (!raw) t.activity = undefined;
+    else if (t.activity?.kind === raw.kind) t.activity = { ...t.activity, path: raw.path };
+    else t.activity = { kind: raw.kind, path: raw.path, since: this.now() };
     if (newTail.length) {
       t.tail = [...t.tail, ...newTail].slice(-TAIL_MAX);
       // Cap the delta at the same length as the stored tail: a truncated transcript is re-read from
@@ -306,6 +320,31 @@ export class AgentTracker extends EventEmitter {
     if (t.model) agent.model = t.model;
     if (t.gitBranch) agent.gitBranch = t.gitBranch;
     if (currentTool) agent.currentTool = currentTool;
+    // Read straight off the record, never recomputed here. See the Tracked.activity comment.
+    //
+    // Shown only while the agent is actually WORKING, which is the only status under which a tool
+    // can be running at all. ingest() returns early the moment no new lines arrived, so t.activity
+    // is recomputed only when the transcript grows and only a new non-tool entry ever clears it: a
+    // session whose last line is an assistant tool_use and which then goes quiet -- Ctrl-C'd,
+    // crashed, or simply waiting on something that never comes -- kept reporting that tool
+    // indefinitely, and the client would stand its sprite at the prop for as long as the registry
+    // entry lived, under an "idle" bubble. The client cannot fix that on its own: its RETURN_MS
+    // linger measures the activity leaving the wire, and this one never leaves. The design
+    // document says the opposite in as many words -- an agent that finished ten minutes ago is
+    // sitting down, not standing at a filing cabinet forever.
+    //
+    // deriveStatus has already answered the question honestly, from the same `last` entry and the
+    // same clock: 'idle' once quietMs passes idleAfterMs, 'offline' once the aliveness check
+    // fails, 'waiting' on an ended turn, 'starting' before the first prompt. So the same answer
+    // decides whether the activity is still worth showing. This also subsumes the finished-subagent
+    // guard that used to stand here: that status is forced to 'finished' a few lines above, so it
+    // fails this check by the same rule rather than by a rule of its own.
+    if (t.activity && status === 'working') {
+      agent.activity = { kind: t.activity.kind, since: t.activity.since };
+      // The raw path rides on the wire shape only long enough for Layout.assign to resolve it into
+      // a noteId and delete it. It is not part of the Agent contract and no client reads it.
+      if (t.activity.path) (agent.activity as Activity & { path?: string }).path = t.activity.path;
+    }
     // The session's socket path is deliberately not on the Agent: the read-only half of the
     // websocket is open to any local client with no control token, and the only reader the path
     // ever had is the socket adapter, which asks socketPathFor for it directly.
