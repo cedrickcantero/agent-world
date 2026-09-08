@@ -16,6 +16,7 @@ import { rankAgents } from './ui/rank.js';
 import { nextNeedy } from './ui/nextNeedy.js';
 import { startPresence, reportPresenceOnConnect } from './ui/presence.js';
 import { Chime } from './ui/sound.js';
+import { MotionPref } from './ui/motion.js';
 
 export function boot() {
   const overlayRoot = document.createElement('div');
@@ -113,6 +114,12 @@ export function boot() {
     goToAgent(next, () => store.events.markReadWhere((e) => e.agentId === next));
   };
 
+  // One MotionPref for the whole page, read by the scene every frame and by the top bar for its
+  // label. Ten agents walking around a small window is a lot of motion, and this is the switch
+  // that freezes them all at their seats.
+  const motion = new MotionPref();
+  scene.motionEnabled = () => motion.enabled;
+
   // One Chime for the whole page: a second one would duplicate the AudioContext for no reason,
   // since every event kind shares the same cue.
   const chime = new Chime();
@@ -132,6 +139,8 @@ export function boot() {
     onToggleHistory: () => openHistory(),
     isMuted: () => chime.muted,
     onToggleMute,
+    isMotionEnabled: () => motion.enabled,
+    onToggleMotion: () => motion.setEnabled(!motion.enabled),
   });
   // Opens the panel of an agent launched from here, once the watcher has put it in the world.
   followLaunch(store, (agentId) => panel.open({ kind: 'agent', id: agentId }));

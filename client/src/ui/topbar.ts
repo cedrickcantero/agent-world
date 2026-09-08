@@ -28,6 +28,10 @@ export interface TopBarApprovals {
   // button is only rendered when it is present, so a TopBar built without a history panel (as in
   // most of the tests) does not offer a control that goes nowhere.
   onToggleHistory?: () => void;
+  // Read on every render rather than captured once, for the same reason isMuted is: the flag can
+  // change from outside this render and a captured boolean would leave a stale label.
+  isMotionEnabled?: () => boolean;
+  onToggleMotion?: () => void;
 }
 
 export class TopBar {
@@ -59,6 +63,12 @@ export class TopBar {
         this.pending.onToggleMute?.();
         // Not a store change, so the render() below (triggered by store/event listeners) would
         // never pick it up on its own: force one so the label flips on the same click.
+        this.render();
+      }
+      if ((ev.target as HTMLElement).closest('[data-motion]')) {
+        this.pending.onToggleMotion?.();
+        // Same reasoning as the mute button above: the motion preference is not store state, so
+        // nothing else would redraw the label on this click.
         this.render();
       }
     });
@@ -93,6 +103,7 @@ export class TopBar {
       ${s.parseFailures ? `<span class="pill warn">${s.parseFailures} parse failures</span>` : ''}
       ${attention ? `<button type="button" class="pill attention" data-attention>${attention} ${attention === 1 ? 'needs' : 'need'} you</button>` : ''}
       ${this.pending.onToggleMute ? `<button type="button" class="pill mute" data-mute>${this.pending.isMuted?.() ? 'unmute' : 'mute'}</button>` : ''}
+      ${this.pending.onToggleMotion ? `<button type="button" class="pill" data-motion>${this.pending.isMotionEnabled?.() ? 'freeze' : 'unfreeze'}</button>` : ''}
       <span class="spacer"></span>
       <label>filter <select name="project"><option value="">all projects</option>${projects.map((p) => `<option value="${esc(p)}" ${p === selected ? 'selected' : ''}>${esc(p)}</option>`).join('')}</select></label>
       ${this.pending.onToggleHistory ? '<button type="button" data-history>history</button>' : ''}

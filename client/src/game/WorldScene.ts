@@ -41,6 +41,9 @@ export class WorldScene extends Phaser.Scene {
   /** Set by main.ts, which owns the roster and the event store the scene knows nothing about. */
   onOpenRoster?: () => void;
   onNextNeedy?: () => void;
+  // Injected rather than imported, so the game layer keeps knowing nothing about browser storage
+  // or the top bar. Defaults to motion on for a scene nobody wires, which is every unit test.
+  motionEnabled: () => boolean = () => true;
   // True while the camera has been sent somewhere by a minimap click and is no longer following
   // the avatar. Tracked rather than read back off the camera because Phaser exposes no "is
   // following" flag, and calling startFollow again on an already-following camera restarts its lerp
@@ -255,7 +258,7 @@ export class WorldScene extends Phaser.Scene {
     this.minimap.update(this.avatarRef.position);
     // Date.now() rather than Phaser's own `time`, because Activity.since is a wall clock stamp
     // from the server and the two have to be comparable.
-    this.agentLayer?.update(Date.now(), true);
+    this.agentLayer?.update(Date.now(), this.motionEnabled());
 
     const { x, y } = this.avatarRef.position;
     // agentLayer.nearest() is called eagerly, but libraryLayer.nearest() (a scan of every shelf -
