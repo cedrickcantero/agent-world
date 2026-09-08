@@ -75,12 +75,32 @@ export function pickNotifier<T>(clients: Iterable<T>, presenceByClient: Readonly
 // session, since claude --resume itself has already started running from the shell it launched.
 const SCRIPT_CLEANUP_DELAY_MS = 5000;
 
+/** Whether a string is safe to hand to `claude --resume` as its value.
+ *
+ *  shQuote already makes any string harmless to the SHELL, but the shell is not the only parser in
+ *  the line: `claude --resume [value]` takes an OPTIONAL value, so a correctly quoted argument that
+ *  merely BEGINS with a dash is read by claude as a flag of its own rather than as the session to
+ *  resume. Session ids are not something the server invents either. They are the basenames of the
+ *  transcript files on disk, so a file planted at
+ *  `$CLAUDE_HOME/projects/<anything>/--some-flag.jsonl` would otherwise appear in the history panel
+ *  as an ordinary row and run `claude --resume --some-flag` on a click.
+ *
+ *  The rule is a leading alphanumeric followed by an id-shaped tail, which every real session id
+ *  satisfies (all 110 on the machine this was measured on are UUIDs). Deliberately looser than a
+ *  UUID pattern: refusing a legitimate id would silently break the one thing the row does, and the
+ *  property that actually closes the hole is only that the value cannot start with a dash and
+ *  cannot carry a path separator or whitespace.
+ */
+function isSafeSessionId(v: string): boolean {
+  return /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(v);
+}
+
 /** Opens Terminal.app on a small generated script that cds into the agent's cwd and resumes its
  *  session, so `open -a Terminal` (the only supported way to hand Terminal.app a command to run)
  *  never has to interpolate agent-supplied text into a shell string passed through execFile. */
 async function openTerminalFor(cwd: string, sessionId: string): Promise<void> {
   const scriptPath = join(tmpdir(), `agent-world-resume-${randomUUID()}.command`);
-  const script = `#!/bin/bash\ncd ${shQuote(cwd)} || exit 1\nexec claude --resume ${shQuote(sessionId)}\n`;
+  const script = `#!/bin/bash\ncd -- ${shQuote(cwd)} || exit 1\nexec claude --resume ${shQuote(sessionId)}\n`;
   // 0o700: os.tmpdir() falls back to the world-readable /tmp when TMPDIR is unset, and this
   // script embeds the agent's cwd, so it must not be readable by other local users.
   await writeFile(scriptPath, script, { mode: 0o700 });
@@ -325,6 +345,17 @@ export async function startServer(cfg: Config, store: WorldStore, vault: VaultTr
           // become a path and an argument in a generated script.
           if (typeof msg.sessionId !== 'string' || typeof msg.cwd !== 'string') {
             return send(socket, { type: 'error', message: 'sessionId and cwd must be strings' });
+          }
+          // The type check above is not the validation this needs: see isSafeSessionId for why a
+          // well quoted sessionId is still dangerous once claude, rather than the shell, parses it.
+          if (!isSafeSessionId(msg.sessionId)) {
+            return send(socket, { type: 'error', message: `refusing to resume ${msg.sessionId}` });
+          }
+          // Checked the same way agent:launch checks its cwd. Without it the generated script's cd
+          // fails inside a Terminal window that then closes, so the click appears to do nothing at
+          // all and the socket is told nothing either.
+          if (!(await isDirectory(msg.cwd))) {
+            return send(socket, { type: 'error', message: `not a directory: ${msg.cwd}` });
           }
           try {
             await terminal.open(msg.cwd, msg.sessionId);

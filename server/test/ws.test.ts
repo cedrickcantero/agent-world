@@ -320,11 +320,56 @@ describe('startServer session:open', () => {
   it('opens a past session in a terminal', async () => {
     const { port, token } = await boot();
     const { ws } = await openWs(port);
+    // A real directory: the handler checks the cwd exists before generating a script that cds into
+    // it, the same check agent:launch makes, so a made up path is refused rather than opened.
+    const cwd = await mkdtemp(join(tmpdir(), 'aw-resume-'));
     const opened: Array<{ cwd: string; sessionId: string }> = [];
-    terminal.open = async (cwd: string, sessionId: string) => { opened.push({ cwd, sessionId }); };
-    ws.send(JSON.stringify({ type: 'session:open', sessionId: 's1', cwd: '/w/demo', token }));
+    terminal.open = async (c: string, sessionId: string) => { opened.push({ cwd: c, sessionId }); };
+    ws.send(JSON.stringify({ type: 'session:open', sessionId: 's1', cwd, token }));
     await new Promise((r) => setTimeout(r, 50));
-    expect(opened).toEqual([{ cwd: '/w/demo', sessionId: 's1' }]);
+    expect(opened).toEqual([{ cwd, sessionId: 's1' }]);
+    ws.close();
+  });
+
+  // `claude --resume [value]` takes an OPTIONAL value, so a session id beginning with a dash is
+  // parsed by claude as a flag of its own however well the shell quoting holds. Session ids are the
+  // basenames of transcript files, so a planted file is all it would take to put a row in the
+  // history panel that runs an arbitrary claude flag on a click.
+  it('refuses a session id that would be read as a flag', async () => {
+    const { port, token } = await boot();
+    const { ws, nextMessage } = await openWs(port);
+    const cwd = await mkdtemp(join(tmpdir(), 'aw-resume-'));
+    const opened: string[] = [];
+    terminal.open = async (_c: string, sessionId: string) => { opened.push(sessionId); };
+    ws.send(JSON.stringify({ type: 'session:open', sessionId: '--dangerously-skip-permissions', cwd, token }));
+    const reply = await nextMessage();
+    expect(reply.type).toBe('error');
+    expect(opened).toEqual([]);
+    ws.close();
+  });
+
+  it('refuses a session id carrying a path separator', async () => {
+    const { port, token } = await boot();
+    const { ws, nextMessage } = await openWs(port);
+    const cwd = await mkdtemp(join(tmpdir(), 'aw-resume-'));
+    const opened: string[] = [];
+    terminal.open = async (_c: string, sessionId: string) => { opened.push(sessionId); };
+    ws.send(JSON.stringify({ type: 'session:open', sessionId: '../../etc/passwd', cwd, token }));
+    const reply = await nextMessage();
+    expect(reply.type).toBe('error');
+    expect(opened).toEqual([]);
+    ws.close();
+  });
+
+  it('refuses a session:open whose cwd is not a directory', async () => {
+    const { port, token } = await boot();
+    const { ws, nextMessage } = await openWs(port);
+    const opened: string[] = [];
+    terminal.open = async (c: string) => { opened.push(c); };
+    ws.send(JSON.stringify({ type: 'session:open', sessionId: 's1', cwd: '/w/does-not-exist', token }));
+    const reply = await nextMessage();
+    expect(reply.type).toBe('error');
+    expect(opened).toEqual([]);
     ws.close();
   });
 
