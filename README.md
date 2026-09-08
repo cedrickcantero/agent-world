@@ -260,6 +260,57 @@ too. A row for an agent that has left reads `has left`, and clicking it only mar
 and leaves the roster open, so a batch of them can be cleared in one go: there is nowhere left to
 walk to, so travel is skipped rather than sending the avatar to an empty tile.
 
+## History
+
+Where the roster answers "what needs me right now," the `history` button in the top bar answers
+"what has already happened," and it reaches further back than the roster ever can: the roster only
+ever shows sessions that are live this instant, while history reads whatever Claude Code has already
+written to `$CLAUDE_HOME/projects`, whether or not this app was open, or even running, when a given
+session happened. Opening the panel asks the server for `history:sessions` fresh every time (a plain
+read, no control token), so closing it and opening it again later reflects sessions that finished in
+between rather than showing whatever the last open left behind.
+
+Three tabs, plus a filter that means something on the first of them alone:
+
+- **Sessions** lists every session the server's transcript index could summarize, newest first: the
+  transcript's own title when it set one, otherwise the same project-plus-short-id fallback a live
+  session uses, so a session is not called one thing while it runs and something else once it is
+  history. The index never reads a transcript whole, only its first and last 64KB (on a real machine
+  that is 110 files totalling 440MB, averaging about 4MB each, and parsing all of that is not
+  something this feature can afford), rescanned every `HISTORY_POLL_MS` (see Configuration, above)
+  since a past session's summary cannot change between scans anyway. The filter narrows this tab
+  alone, a case insensitive substring against the displayed name, project and working directory; the
+  other two tabs ignore whatever is typed there, since neither is a list of things with a name to
+  search. A transcript the index could stat but not read at all is counted rather than shown, and if
+  that count is nonzero this tab says so beneath the list, so an incomplete index reads as incomplete
+  rather than merely short. Clicking a row sends `session:open` (the session id and its working
+  directory, both required and both validated as strings before either touches a generated script)
+  and leaves the panel open, unlike the roster's own row click: the server writes the same kind of
+  `.command` script `agent:openTerminal` does, `cd`s into the session's own directory, runs
+  `claude --resume <sessionId>`, and opens it in a new Terminal.app window. Unlike that live link,
+  there is no running agent behind a history row to shell out to directly, which is why the id and
+  the directory have to ride along on the click itself rather than being looked up from a registry.
+
+- **Events** is the same event stream the roster and the attention pill already read (see Attention,
+  above), shown here in full and newest first rather than ranked by who needs you, with an already
+  read row dimmed rather than dropped. Nothing here is clickable: reading an event, which clears its
+  pill count, stays the roster's job, and a history row that silently marked something read on a
+  glance would sit oddly in a tab that is about looking back rather than acting.
+
+- **Stats** counts the same sessions the Sessions tab lists, two ways: a bar per day for the last 30
+  local calendar days, bucketed by each session's own end time and never by UTC, so a session near
+  local midnight lands on the right day no matter which timezone this server happens to run in; and
+  a bar per project, busiest first and capped at ten so a machine with dozens of projects does not
+  render as a wall of one-session bars. Either chart draws nothing rather than a row of zero-height
+  bars when it has nothing real to say, every indexed session older than 30 days, say, which is a
+  real case and not a bug.
+
+Nothing on any of the three tabs is recorded by this app. The sessions are Claude Code's own
+transcripts, read where they already live and never copied; the only state this feature adds is the
+transcript index cache, so an unchanged file is never re-read on the next scan, and the event log
+already described in Attention, above. Both live under `DATA_DIR`, at `${DATA_DIR}/index.json` and
+`${DATA_DIR}/events.jsonl`, the one directory this server writes to at all.
+
 ## Projects on the floor
 
 Set `PROJECT_DIRS` to one or more workspace roots (colon separated, the same shape as `PATH`) and

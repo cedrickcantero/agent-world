@@ -94,6 +94,12 @@ test('launch panel opens from the top bar and sends a well formed launch', async
   const sent = collectSent(page, 'agent:launch');
   await page.goto('/');
   await expect(page.locator('#topbar')).toContainText('1 working');
+  // agent:launch is a control message, and the fixture refuses an unsigned one exactly as the real
+  // server does (see openAgentPanel's own wait above). The token is fetched asynchronously once the
+  // socket opens, so submitting before it lands sent one out unsigned about one run in six, which
+  // the fixture silently refused: sent[0].token then failed the assertion below, or sent stayed
+  // empty and the expect.poll timed out, depending on how the race landed.
+  await page.waitForFunction(() => (window as any).__app?.net?.hasToken?.() === true);
   await page.locator('[data-launch]').click();
   await expect(page.locator('#launch-panel')).toBeVisible();
   await page.locator('#launch-panel [name=cwd]').fill('/tmp');
