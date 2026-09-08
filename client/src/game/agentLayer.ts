@@ -1,8 +1,9 @@
 import Phaser from 'phaser';
-import { TILE, type Agent } from '@agent-world/shared';
+import { TILE, samePath, type Activity, type Agent, type Cubicle, type Position } from '@agent-world/shared';
 import type { Store, StoreEvent } from '../state/store.js';
 import type { Overlay } from '../ui/overlay.js';
 import { AgentSprite, bubbleFor } from './AgentSprite.js';
+import { destinationFor, RETURN_MS } from './props.js';
 
 const NAME_HEAD = 8;
 const NAME_TAIL = 4;
@@ -40,6 +41,17 @@ export class AgentLayer {
   private offEvents: () => void;
   private dimProject: string | null = null;
 
+  /** Where each sprite was last sent. walkTo() stops the tween in flight and starts a new one, so
+   *  aiming a sprite at the point it is already walking to would restart the walk on every frame
+   *  and it would never arrive anywhere. update() therefore only walks on an actual change. */
+  private aimed = new Map<string, Position>();
+
+  /** The last activity seen for a sprite and the last frame it was still there, which is the whole
+   *  of the linger rule. It lives here rather than in destinationFor because an ended activity is
+   *  simply absent from the wire: there is no timestamp on the agent to measure from, and this
+   *  layer already keeps per-sprite state. See RETURN_MS in props.ts for why the linger exists. */
+  private lastActivity = new Map<string, { activity: Activity; seenAt: number }>();
+
   constructor(private scene: Phaser.Scene, private store: Store, private overlay: Overlay) {
     this.group = scene.physics.add.staticGroup();
     this.off = store.on((e) => this.onEvent(e));
@@ -70,6 +82,13 @@ export class AgentLayer {
     let s = this.sprites.get(a.id);
     if (!s) { s = new AgentSprite(this.scene, this.group, a, this.edgeFor(a)); this.sprites.set(a.id, s); }
     else s.apply(a);
+    // AgentSprite.apply() walks the sprite back to the seat whenever the agent's server position
+    // differs from where the sprite currently stands, which is true of every upsert that lands
+    // while the sprite is away at a prop -- and upserts land constantly (a new tail line, a status
+    // change). That walk makes this layer's record of where it aimed the sprite a lie, so drop it
+    // and let the next frame decide again; the seat walk is cancelled a frame later rather than
+    // dragging the agent home on every message.
+    this.aimed.delete(a.id);
     this.refreshOverlay(s);
   }
 
@@ -77,6 +96,10 @@ export class AgentLayer {
     const s = this.sprites.get(id);
     if (!s) return;
     this.sprites.delete(id);
+    // Both maps are keyed by agent id and nothing else prunes them, so a session that comes and
+    // goes would leak one entry in each per appearance over a long-running world.
+    this.aimed.delete(id);
+    this.lastActivity.delete(id);
     // Keep the overlay item (name/bubble) visible until the walk-out tween actually finishes
     // and the sprite is destroyed, so a departing agent doesn't lose its label mid-walk. Guard
     // the eventual removal with shouldRemoveOverlay so a stale callback (the id reappeared while
@@ -97,6 +120,60 @@ export class AgentLayer {
   private refreshAllOverlays() { for (const s of this.sprites.values()) this.refreshOverlay(s); }
 
   setProjectFilter(project: string | null) { this.dimProject = project; this.refreshAllOverlays(); }
+
+  // samePath, not ===: a cubicle's projectId is the project's absolute path (it equals the Desk.id
+  // it encloses), and the server matches a session's cwd to that path on the same terms: a
+  // trailing separator ignored, and case folded where the filesystem folds it. isDeskOccupied
+  // pairs the two this way for exactly the same reason.
+  private cubicleFor(a: Agent): Cubicle | undefined {
+    return this.store.state.cubicles.find((c) => samePath(a.cwd, c.projectId));
+  }
+
+  // A note can be deleted while an agent is still reading it, so this is allowed to find nothing:
+  // destinationFor falls back to the seat rather than throwing.
+  private noteAt(id: string): Position | undefined { return this.store.note(id)?.position; }
+
+  /**
+   * The activity to place this agent by, which is its own while it has one and its last one for a
+   * short while after that.
+   *
+   * `seenAt` is the last frame the activity was still on the wire, not the frame its absence was
+   * first noticed. Those differ: an upsert drops an activity between two frames, so measuring from
+   * the notice would stretch every linger by however long that gap happened to be, and the wait
+   * would depend on the frame rate rather than on RETURN_MS.
+   */
+  private effectiveActivity(a: Agent, now: number): Activity | undefined {
+    if (a.activity) { this.lastActivity.set(a.id, { activity: a.activity, seenAt: now }); return a.activity; }
+    const held = this.lastActivity.get(a.id);
+    if (!held) return undefined;
+    if (now - held.seenAt >= RETURN_MS) { this.lastActivity.delete(a.id); return undefined; }
+    return held.activity;
+  }
+
+  /**
+   * Walk every sprite towards where it belongs this frame, and drag its label along with it.
+   *
+   * Called once per frame from WorldScene.update with a wall clock `now`, because Activity.since
+   * is a wall clock stamp from the server and the two have to be comparable. Nothing here is a
+   * queued animation: the destination is recomputed from current state every frame, so a relayout
+   * that moves a seat mid-walk, a deleted note, or the preference being switched off all just
+   * change the answer on the next frame.
+   */
+  update(now: number, enabled: boolean): void {
+    for (const s of this.sprites.values()) {
+      const a = s.agent;
+      const target = destinationFor(a.position, this.effectiveActivity(a, now), this.cubicleFor(a), (id) => this.noteAt(id), now, enabled);
+      const last = this.aimed.get(a.id);
+      if (!last || last.x !== target.x || last.y !== target.y) {
+        this.aimed.set(a.id, target);
+        s.walkTo(target.x, target.y);
+      }
+      // The overlay item carries a world point that Overlay re-projects every frame, and
+      // refreshOverlay writes it from a.position, the SEAT. That was right while sprites never
+      // moved; now a walking agent would leave its name and speech bubble behind on its chair.
+      this.overlay.move(a.id, s.sprite.x, s.sprite.y);
+    }
+  }
 
   nearest(x: number, y: number, radius: number): AgentSprite | null {
     const candidates = [...this.sprites.values()].map((s) => ({ x: s.sprite.x, y: s.sprite.y, sprite: s }));

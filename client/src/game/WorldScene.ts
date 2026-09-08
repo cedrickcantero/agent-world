@@ -253,6 +253,9 @@ export class WorldScene extends Phaser.Scene {
     // onMovementKey above; this call is what stops a walk when a text field takes focus instead.
     this.walker.update();
     this.minimap.update(this.avatarRef.position);
+    // Date.now() rather than Phaser's own `time`, because Activity.since is a wall clock stamp
+    // from the server and the two have to be comparable.
+    this.agentLayer?.update(Date.now(), true);
 
     const { x, y } = this.avatarRef.position;
     // agentLayer.nearest() is called eagerly, but libraryLayer.nearest() (a scan of every shelf -
