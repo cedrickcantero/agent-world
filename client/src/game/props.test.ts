@@ -22,6 +22,28 @@ describe('propPoint', () => {
     const points = (['terminal', 'files', 'search'] as const).map((k) => `${propPoint(cubicle, k).x},${propPoint(cubicle, k).y}`);
     expect(new Set(points).size).toBe(3);
   });
+
+  // The bounding-box tests above only prove a prop is inside the wall ring, which a prop sitting
+  // on the desk or directly on a seat would also satisfy. This test targets the constraint that
+  // actually binds: the server (server/src/layout.ts) seats every session starting at the desk's
+  // own column and fans further seats to the right and down from there, so the desk's column and
+  // everything right of it is seatable ground. The one column the server can never seat anyone in
+  // is the strip between the left wall and the desk, so every prop must sit strictly left of the
+  // desk's column.
+  //
+  // DESK_OFFSET_X below is copied from server/src/layout.ts (DESK_OFFSET_X = 2, the desk's column
+  // measured in tiles from the cubicle's left wall) rather than imported, because the client
+  // cannot import the server's layout constants; the duplication is deliberate, not an oversight.
+  // Deliberately does not assert on the three offsets' actual values: a test that just restates
+  // OFFSETS would pass no matter where a prop moved to, including onto a seat, and would never
+  // have caught the bug this test exists to catch.
+  it('keeps every prop strictly left of the desk column, the one column the server never seats', () => {
+    const DESK_OFFSET_X = 2;
+    for (const kind of ['terminal', 'files', 'search'] as const) {
+      const p = propPoint(cubicle, kind);
+      expect(p.x).toBeLessThan((cubicle.x + DESK_OFFSET_X) * TILE);
+    }
+  });
 });
 
 describe('destinationFor', () => {
