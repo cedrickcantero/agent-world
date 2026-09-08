@@ -1,7 +1,8 @@
 import { EventEmitter } from 'node:events';
 import { readdir, readFile, stat } from 'node:fs/promises';
 import { basename, join } from 'node:path';
-import type { Agent, AgentStatus, TailLine, Task, WorldEvent } from '@agent-world/shared';
+import type { Activity, ActivityKind, Agent, AgentStatus, TailLine, Task, WorldEvent } from '@agent-world/shared';
+import { activityFrom } from './activity.js';
 import { parseEntry, toTailLines, type Entry } from './entry.js';
 import { deriveStatus } from './status.js';
 import { TranscriptTailer } from './tailer.js';
@@ -58,6 +59,11 @@ interface Tracked {
   finishedAt?: number;
   lastEmitted?: string;
   lastStatus?: AgentStatus;
+  /** The activity currently showing, and when its KIND last changed. Stamped in ingest(), where
+   *  the transition is actually seen, never in toAgent(): that is a read accessor reached from
+   *  agents() on every relayout, so stamping there would restamp every agent whenever any note in
+   *  the world changed, and nothing would ever hold still long enough for the client to walk. */
+  activity?: { kind: ActivityKind; path?: string; since: number };
 }
 
 export function spriteIndexFor(id: string): number {
@@ -248,6 +254,14 @@ export class AgentTracker extends EventEmitter {
       t.last = e;
       newTail.push(...toTailLines(e));
     }
+    // Stamped against the previous kind, so a run of Bash calls is one visit to the terminal
+    // rather than a new one per poll. The path is refreshed every time even when the kind holds,
+    // because an agent reading twenty files in a row is at the same filing cabinet but may have
+    // walked to the library for one of them.
+    const raw = activityFrom(t.last);
+    if (!raw) t.activity = undefined;
+    else if (t.activity?.kind === raw.kind) t.activity = { ...t.activity, path: raw.path };
+    else t.activity = { kind: raw.kind, path: raw.path, since: this.now() };
     if (newTail.length) {
       t.tail = [...t.tail, ...newTail].slice(-TAIL_MAX);
       // Cap the delta at the same length as the stored tail: a truncated transcript is re-read from
@@ -306,6 +320,16 @@ export class AgentTracker extends EventEmitter {
     if (t.model) agent.model = t.model;
     if (t.gitBranch) agent.gitBranch = t.gitBranch;
     if (currentTool) agent.currentTool = currentTool;
+    // Read straight off the record, never recomputed here. See the Tracked.activity comment.
+    // A finished subagent is done whatever its last tool block said, matching the status rule
+    // three lines above.
+    const finishedSub = t.kind === 'subagent' && !!t.finishedAt;
+    if (t.activity && !finishedSub) {
+      agent.activity = { kind: t.activity.kind, since: t.activity.since };
+      // The raw path rides on the wire shape only long enough for Layout.assign to resolve it into
+      // a noteId and delete it. It is not part of the Agent contract and no client reads it.
+      if (t.activity.path) (agent.activity as Activity & { path?: string }).path = t.activity.path;
+    }
     // The session's socket path is deliberately not on the Agent: the read-only half of the
     // websocket is open to any local client with no control token, and the only reader the path
     // ever had is the socket adapter, which asks socketPathFor for it directly.
