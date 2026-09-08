@@ -8,7 +8,7 @@ describe('needsControlToken', () => {
   // test spelling those same four out again agreed with the bug.
   it('is true for every message the server gates, agent:watch included', () => {
     expect([...CONTROL_MESSAGE_TYPES].sort()).toEqual(
-      ['agent:launch', 'agent:openTerminal', 'agent:permission', 'agent:send', 'agent:watch', 'event:read'],
+      ['agent:launch', 'agent:openTerminal', 'agent:permission', 'agent:send', 'agent:watch', 'event:read', 'session:open'],
     );
     for (const t of CONTROL_MESSAGE_TYPES) {
       expect(needsControlToken(t)).toBe(true);

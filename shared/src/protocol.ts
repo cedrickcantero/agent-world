@@ -46,7 +46,9 @@ export type ControlToken = { token?: string };
 /**
  * The exact set of client messages that must carry the control token. Four of them start, steer or
  * answer for an agent (launch, send, permission, openTerminal); agent:watch is the fifth, and is
- * gated because it writes server state that decides who gets interrupted.
+ * gated because it writes server state that decides who gets interrupted. session:open is the
+ * sixth, gated for the same reason as openTerminal: it runs a command on the user's machine, just
+ * against a session the world stopped tracking rather than a live one.
  *
  * This is the ONLY copy on purpose. The client used to keep its own mirror of the server's list,
  * and the two drifted the moment agent:watch was added: the server demanded a token, the client's
@@ -61,6 +63,7 @@ export const CONTROL_MESSAGE_TYPES: ReadonlySet<string> = new Set([
   'agent:openTerminal',
   'agent:watch',
   'event:read',
+  'session:open',
 ]);
 
 export type ClientMessage =
@@ -80,4 +83,9 @@ export type ClientMessage =
   | { type: 'history:sessions' }
   // Token gated. Unlike client:presence, which is ephemeral and describes the client, this writes
   // durable state to disk that changes what a later session is told it has already seen.
-  | ({ type: 'event:read'; id: string } & ControlToken);
+  | ({ type: 'event:read'; id: string } & ControlToken)
+  // Token gated, and for the same reason agent:openTerminal is: it runs a command on the user's
+  // machine. Separate from that message rather than a widening of it, because that one resolves a
+  // live agent and this one deliberately does not, which is the whole point of reaching a session
+  // the world stopped tracking five minutes after it went quiet.
+  | ({ type: 'session:open'; sessionId: string; cwd: string } & ControlToken);

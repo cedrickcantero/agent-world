@@ -9,7 +9,7 @@ import type { Agent, Note, Vault, WorldEvent } from '@agent-world/shared';
 import type { Config } from '../src/config.js';
 import type { AgentController } from '../src/control/types.js';
 import { WorldStore } from '../src/world.js';
-import { startServer, shQuote } from '../src/ws.js';
+import { startServer, shQuote, terminal } from '../src/ws.js';
 import { SessionIndex } from '../src/history/indexer.js';
 import { EventLog } from '../src/history/eventLog.js';
 import { makeClaudeHome, writeSession } from './fixtures/claudeHome.js';
@@ -285,6 +285,68 @@ describe('startServer control-message secret', () => {
 
     const crossSite = await post(port, '/control-token', { origin: 'http://evil.example' });
     expect(crossSite.status).toBe(403);
+  });
+});
+
+// session:open reopens a session the world already stopped tracking (five minutes quiet, or from a
+// previous run entirely), which is exactly why it cannot look the session up in the live snapshot
+// the way agent:openTerminal does: there may be no live agent left to find. Observed here through
+// the terminal seam (server/src/ws.ts) instead of really invoking `open -a Terminal`, which is what
+// agent:openTerminal has always lacked a test for and why this one does not shell out either.
+describe('startServer session:open', () => {
+  async function boot(over: Partial<Config> = {}) {
+    const a = new FakeAgents();
+    const v = new FakeVault();
+    const store = new WorldStore(a as any, v as any);
+    server = await startServer({ port: 0, ...over } as Config, store, v as any, stubController(), stubSessionIndex(), await freshEventLog());
+    return { port: server.port, token: (server as any).controlToken as string };
+  }
+
+  async function openWs(port: number) {
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
+    const nextMessage = messageQueue(ws);
+    await new Promise<void>((resolve, reject) => { ws.once('open', () => resolve()); ws.once('error', reject); });
+    expect((await nextMessage()).type).toBe('snapshot');
+    // The empty log's event:read, sent right after the (empty) replay on every connection.
+    expect((await nextMessage()).type).toBe('event:read');
+    return { ws, nextMessage };
+  }
+
+  // Saved once and restored after every test, regardless of whether that test replaced it: a
+  // recorder left in place would make the next test's assertions pass for the wrong reason.
+  const realOpen = terminal.open;
+  afterEach(() => { terminal.open = realOpen; });
+
+  it('opens a past session in a terminal', async () => {
+    const { port, token } = await boot();
+    const { ws } = await openWs(port);
+    const opened: Array<{ cwd: string; sessionId: string }> = [];
+    terminal.open = async (cwd: string, sessionId: string) => { opened.push({ cwd, sessionId }); };
+    ws.send(JSON.stringify({ type: 'session:open', sessionId: 's1', cwd: '/w/demo', token }));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(opened).toEqual([{ cwd: '/w/demo', sessionId: 's1' }]);
+    ws.close();
+  });
+
+  it('refuses session:open without the control token', async () => {
+    const { port } = await boot();
+    const { ws, nextMessage } = await openWs(port);
+    ws.send(JSON.stringify({ type: 'session:open', sessionId: 's1', cwd: '/w/demo' }));
+    const reply = await nextMessage();
+    expect(reply.type).toBe('error');
+    // This message comes from the generic control-token gate in ws.ts, not from the handler
+    // itself: session:open only needs to be in CONTROL_MESSAGE_TYPES for the gate to cover it.
+    expect(reply.message).toMatch(/session:open/);
+    ws.close();
+  });
+
+  it('refuses a session:open whose fields are not strings', async () => {
+    const { port, token } = await boot();
+    const { ws, nextMessage } = await openWs(port);
+    ws.send(JSON.stringify({ type: 'session:open', sessionId: 1, cwd: '/w/demo', token }));
+    const reply = await nextMessage();
+    expect(reply.type).toBe('error');
+    ws.close();
   });
 });
 

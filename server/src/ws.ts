@@ -94,6 +94,11 @@ async function openTerminalFor(cwd: string, sessionId: string): Promise<void> {
   setTimeout(() => { unlink(scriptPath).catch(() => {}); }, SCRIPT_CLEANUP_DELAY_MS).unref();
 }
 
+// Exported as a replaceable property rather than called directly, so tests can observe the
+// request without really opening Terminal.app. Both handlers go through it, so neither can
+// drift into calling the real opener behind a test's back.
+export const terminal = { open: openTerminalFor };
+
 export async function startServer(cfg: Config, store: WorldStore, vault: VaultTracker, controller: AgentController, sessionIndex: SessionIndex, eventLog: EventLog) {
   const app = Fastify({ logger: false });
   await app.register(websocket);
@@ -301,7 +306,21 @@ export async function startServer(cfg: Config, store: WorldStore, vault: VaultTr
           if (!agent) return send(socket, { type: 'error', message: `unknown agent ${msg.agentId}` });
           try {
             const sessionId = agent.id.split('/')[0];
-            await openTerminalFor(agent.cwd, sessionId);
+            await terminal.open(agent.cwd, sessionId);
+          } catch (e) {
+            send(socket, { type: 'error', message: e instanceof Error ? e.message : String(e) });
+          }
+          return;
+        }
+        if (msg.type === 'session:open') {
+          // Validated here rather than trusted: unlike agent:openTerminal, which resolves an agent
+          // the server itself created, both of these come straight from the client and are about to
+          // become a path and an argument in a generated script.
+          if (typeof msg.sessionId !== 'string' || typeof msg.cwd !== 'string') {
+            return send(socket, { type: 'error', message: 'sessionId and cwd must be strings' });
+          }
+          try {
+            await terminal.open(msg.cwd, msg.sessionId);
           } catch (e) {
             send(socket, { type: 'error', message: e instanceof Error ? e.message : String(e) });
           }
