@@ -247,6 +247,26 @@ describe('HistoryPanel stats tab', () => {
     expect(root.querySelectorAll('svg')).toHaveLength(0);
     expect(root.textContent).toContain('No sessions yet');
   });
+
+  // The name used to live only inside the bar's <title>, reachable by hover alone: fine for a
+  // screen reader but not for the question this tab exists to answer at a glance, and not reachable
+  // at all on a touch device or from the keyboard. It has to be real text in the SVG.
+  it('draws each project name as text on the chart, not only inside the title', () => {
+    const { root, panel } = harness([summary({ project: 'demo' })]);
+    panel.toggle();
+    tab(root, 'stats');
+    const text = root.querySelector('[data-chart="projects"] text');
+    expect(text?.textContent).toBe('demo');
+  });
+
+  it('escapes a project name that contains markup on the chart', () => {
+    const { root, panel } = harness([summary({ project: '<b>hax</b>' })]);
+    panel.toggle();
+    tab(root, 'stats');
+    const text = root.querySelector('[data-chart="projects"] text');
+    expect(text?.querySelector('b')).toBeNull();
+    expect(text?.textContent).toBe('<b>hax</b>');
+  });
 });
 
 describe('HistoryPanel lifecycle', () => {

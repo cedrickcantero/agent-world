@@ -7,11 +7,14 @@ import { esc } from './format.js';
 type Tab = 'sessions' | 'events' | 'stats';
 
 // Chart geometry, in the SVGs' own user units rather than pixels: both charts are drawn at this
-// size and stretched to the panel's width by preserveAspectRatio="none", so the numbers here never
-// have to know how wide the panel is.
+// size and stretched to the panel's width by CSS, so the numbers here never have to know how wide
+// the panel is. The days chart stretches with preserveAspectRatio="none", scaling x and y by
+// different factors to fill whatever width CSS gives it; the projects chart cannot do that any
+// more now that it draws text (see projectsChart), so PROJECT_ROW_H is a little taller than a bare
+// bar would need, to leave the label room at a size that is still legible after uniform scaling.
 const CHART_W = 300;
 const DAYS_H = 60;
-const PROJECT_ROW_H = 14;
+const PROJECT_ROW_H = 16;
 
 /**
  * The history panel: what has already happened, as opposed to the roster, which is what is
@@ -259,16 +262,33 @@ export class HistoryPanel {
   }
 
   /** A row per project, busiest first, already capped by perProject so forty projects cannot become
-   *  forty bars. The project's name is a <title> on the bar rather than drawn text: this is a
-   *  300 unit wide strip in a 300px panel, and a label column would leave nothing for the bars. */
+   *  forty bars. The name used to live only in a <title>, reachable by hover alone, which fails the
+   *  question this tab exists to answer ("which projects am I actually running") on sight, and is
+   *  unreachable at all on a touch device or from the keyboard. It is drawn as real <text> now,
+   *  sitting over its own bar rather than beside it in a label column: this is a 300 unit wide strip
+   *  and every row is already that full width, so a column would just be the bars redrawn narrower.
+   *  The <title> stays alongside it, since it still carries the count and is still what a screen
+   *  reader reads. */
   private projectsChart(projects: readonly { project: string; count: number }[]): string {
     const max = Math.max(0, ...projects.map((p) => p.count));
     if (max === 0) return '';
     const height = projects.length * PROJECT_ROW_H;
-    const bars = projects.map((p, i) => this.bar(
-      0, i * PROJECT_ROW_H, (p.count / max) * CHART_W, PROJECT_ROW_H - 4, `${p.project}: ${p.count}`,
-    ));
-    return `<svg class="history-chart" data-chart="projects" viewBox="0 0 ${CHART_W} ${height}" preserveAspectRatio="none" role="img">${bars.join('')}</svg>`;
+    const bars = projects.map((p, i) => {
+      const y = i * PROJECT_ROW_H;
+      const w = (p.count / max) * CHART_W;
+      return this.bar(0, y, w, PROJECT_ROW_H - 4, `${p.project}: ${p.count}`)
+        + this.label(4, y + PROJECT_ROW_H / 2, p.project);
+    });
+    // No preserveAspectRatio="none" here, unlike the days chart. That attribute scales x and y
+    // independently to fill whatever box CSS hands the element, which is exactly what stretches a
+    // <text> horizontally the instant the rendered width and this 300 unit viewBox disagree, which
+    // is always (the panel is nowhere near 300px). A bar has no shape to protect, only a height, so
+    // the days chart loses nothing by scaling that way; a letter does. Leaving this at the default
+    // keeps the two scale factors equal, and the chart still fills the panel's usual width because
+    // nothing here gives the <svg> a fixed height to fight that scale: .history-chart in styles.css
+    // sets width alone, so the browser derives the height from this viewBox, which is exactly the
+    // height a uniform scale of that width already produces.
+    return `<svg class="history-chart" data-chart="projects" viewBox="0 0 ${CHART_W} ${height}" role="img">${bars.join('')}</svg>`;
   }
 
   /** One bar, with its label as a <title> child so the browser's own tooltip names it on hover and
@@ -276,5 +296,15 @@ export class HistoryPanel {
   private bar(x: number, y: number, w: number, h: number, label: string): string {
     const n = (v: number) => Math.round(v * 100) / 100;
     return `<rect x="${n(x)}" y="${n(y)}" width="${n(w)}" height="${n(h)}"><title>${esc(label)}</title></rect>`;
+  }
+
+  /** A project's name, drawn over its own bar rather than measured and given a solid backing rect.
+   *  Contrast against both the filled part of the bar and the empty track past a short one comes
+   *  entirely from styles.css: a thin stroke in the panel's own background colour, painted before
+   *  the fill (`paint-order: stroke fill`), acts as a halo that reads against either one without
+   *  this file knowing where the bar ends. */
+  private label(x: number, y: number, text: string): string {
+    const n = (v: number) => Math.round(v * 100) / 100;
+    return `<text x="${n(x)}" y="${n(y)}" class="history-chart-label" dominant-baseline="central">${esc(text)}</text>`;
   }
 }

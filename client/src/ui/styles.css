@@ -140,6 +140,14 @@ html, body { margin: 0; height: 100%; background: #07080c; color: #cfd3dc; font-
    know how many there are. */
 .history-chart { display: block; width: calc(100% - 20px); margin: 0 10px 8px; }
 .history-chart rect { fill: #8fe388; }
+/* The label drawn over each project's bar (see history.ts's projectsChart). Fill matches
+   .history-row .name, the same light colour used for a name everywhere else in this panel. The
+   stroke is the panel's own background (.history-panel), thin and painted underneath the fill via
+   paint-order, so it works as a halo rather than an outline: readable over the filled part of a
+   bar, where the fill colour alone would not stand out much against pale green, and readable over
+   the empty track past a short bar, where the halo simply disappears into the background it is
+   copying. Cheaper than measuring text to keep it clear of the bar. */
+.history-chart-label { font-size: 10px; fill: #e6e9f0; stroke: #0d0f16; stroke-width: 3px; stroke-linejoin: round; paint-order: stroke fill; pointer-events: none; }
 #panel { position: absolute; right: 0; top: 36px; bottom: 0; width: 320px; background: #0d0f16f2; border-left: 1px solid #1d2230; font-size: 12px; overflow-y: auto; display: flex; flex-direction: column; }
 #panel[hidden] { display: none; }
 #panel header { display: flex; align-items: baseline; justify-content: space-between; padding: 10px 12px 4px; }
