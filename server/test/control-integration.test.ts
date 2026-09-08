@@ -7,6 +7,8 @@ import { AgentTracker } from '../src/claude/agentTracker.js';
 import { VaultTracker } from '../src/vault/vaultTracker.js';
 import { WorldStore } from '../src/world.js';
 import { startServer } from '../src/ws.js';
+import { SessionIndex } from '../src/history/indexer.js';
+import { EventLog } from '../src/history/eventLog.js';
 import type { Config } from '../src/config.js';
 import type { AgentController } from '../src/control/types.js';
 import { makeClaudeHome } from './fixtures/claudeHome.js';
@@ -30,7 +32,14 @@ async function harness(controller: AgentController) {
   await vault.start(); cleanup.push(() => vault.stop());
   await agents.poll();
   const store = new WorldStore(agents, vault);
-  const server = await startServer({ port: 0, permissionTimeoutMs: 1000 } as Config, store, vault, controller);
+  // Never refreshed: this suite exercises control messages, not the history index, so an
+  // instance that always reports zero sessions is enough to satisfy startServer's signature.
+  const sessionIndex = new SessionIndex({ claudeHome: home, cachePath: join(home, 'index.json') });
+  // A freshly loaded, empty EventLog: this suite exercises control messages, not the event log
+  // itself.
+  const eventLog = new EventLog(join(home, 'events.jsonl'));
+  await eventLog.load();
+  const server = await startServer({ port: 0, permissionTimeoutMs: 1000 } as Config, store, vault, controller, sessionIndex, eventLog);
   cleanup.push(() => server.close());
   const ws = new WebSocket(`ws://127.0.0.1:${server.port}/ws`);
   cleanup.push(async () => ws.close());

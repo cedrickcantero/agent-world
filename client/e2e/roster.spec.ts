@@ -6,6 +6,12 @@ async function ready(page: Page) {
   await page.goto('/');
   await expect(page.locator('#topbar')).toContainText('1 working');
   await page.waitForFunction(() => !!(window as any).__app?.scene?.avatar);
+  // And the control token, which the N test below needs: it drives agent:watch straight through
+  // net.send, and a control message fired before the token lands is refused by the fixture exactly
+  // as the real server refuses it. The pill never rose and the test failed on a missing
+  // [data-attention], roughly one run in six. awareness, smoke and history all wait here already;
+  // this was the one spec that did not.
+  await page.waitForFunction(() => (window as any).__app?.net?.hasToken?.() === true);
 }
 
 /** Holds a key briefly: a press with no gap can land between Phaser's input samples and be dropped.

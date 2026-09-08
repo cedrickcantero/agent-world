@@ -51,6 +51,13 @@ describe('agoLabel', () => {
     expect(agoLabel(0, 120000)).toBe('2m');
     expect(agoLabel(0, 7200000)).toBe('2h');
   });
+
+  // Guarding on raw seconds while displaying separately rounded minutes produced "60m", which reads
+  // as an hour without saying so.
+  it('never renders sixty of a smaller unit', () => {
+    expect(agoLabel(0, 3_599_000)).toBe('1h');
+    expect(agoLabel(0, 59_600)).toBe('1m');
+  });
 });
 
 describe('RosterPanel', () => {

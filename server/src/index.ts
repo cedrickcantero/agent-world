@@ -5,7 +5,10 @@ import { discoverProjects } from './projects.js';
 import { VaultTracker } from './vault/vaultTracker.js';
 import { WorldStore } from './world.js';
 import { startServer } from './ws.js';
+import { SessionIndex } from './history/indexer.js';
+import { EventLog } from './history/eventLog.js';
 import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { SdkAdapter, type QueryFn } from './control/sdkAdapter.js';
 import { SocketAdapter } from './control/socketAdapter.js';
@@ -30,6 +33,15 @@ async function main() {
     console.error(`agent-world: CLAUDE_HOME not found at ${cfg.claudeHome}`);
     process.exit(1);
   }
+
+  const sessionIndex = new SessionIndex({ claudeHome: cfg.claudeHome, cachePath: join(cfg.dataDir, 'index.json') });
+  // Deliberately not awaited: the first scan of every transcript on disk is slower than everything
+  // else in startup put together, and the world is useful before the history is. Caught like the
+  // interval's call below, so a rejection here is a logged line rather than an unhandled rejection.
+  // Overlapping with the interval's first scan is handled inside SessionIndex.refresh(), which
+  // joins a scan already running rather than starting a second one.
+  void sessionIndex.refresh().catch((e) => console.error('history refresh failed', e));
+
   const vaults = await discoverVaults(cfg.obsidianRegistry, cfg.vaultDirs);
   if (vaults.length === 0) {
     console.error('agent-world: no Obsidian vaults found. Set VAULT_DIRS=/path/a:/path/b or open a vault in Obsidian once.');
@@ -115,7 +127,13 @@ async function main() {
   // desk only after the server restarts.
   const projects = await discoverProjects(cfg.projectDirs);
   const store = new WorldStore(agents, vault, projects);
-  const server = await startServer(cfg, store, vault, controller);
+
+  // Loaded before startServer, not alongside it: a client can connect the instant the server
+  // starts listening, and an unloaded log would tell that first connection its backlog is empty,
+  // which is indistinguishable from an actually empty history.
+  const eventLog = new EventLog(join(cfg.dataDir, 'events.jsonl'));
+  await eventLog.load();
+  const server = await startServer(cfg, store, vault, controller, sessionIndex, eventLog);
   broadcast = server.broadcast;
 
   const policy = new InterruptPolicy({ osascript: cfg.notify });
@@ -133,10 +151,20 @@ async function main() {
 
   let polling = false;
   const timer = setInterval(async () => {
-    if (polling) return;
-    polling = true;
-    try { await agents.poll(); } catch (e) { console.error('poll failed', e); } finally { polling = false; }
+    if (!polling) {
+      polling = true;
+      try { await agents.poll(); } catch (e) { console.error('poll failed', e); } finally { polling = false; }
+    }
   }, cfg.pollMs);
+
+  // Its own timer, at its own much slower interval (HISTORY_POLL_MS, a minute by default). Sharing
+  // the 1s agent poll meant a readdir per project directory and a stat per transcript every second
+  // for as long as the server ran, and agent presence is the only thing that has to feel live: a
+  // past session's summary cannot change. Not awaited, and no guard here: a scan can run longer
+  // than the interval, and refresh() joins the scan already running rather than starting a second.
+  const historyTimer = setInterval(() => {
+    sessionIndex.refresh().catch((e) => console.error('history refresh failed', e));
+  }, cfg.historyPollMs);
 
   // Each step runs even if an earlier one throws, so e.g. a stuck agent stream cannot prevent the
   // server socket from closing and the process from exiting. Guarded against re-entry so a second
@@ -147,6 +175,7 @@ async function main() {
     if (shuttingDown) return;
     shuttingDown = true;
     clearInterval(timer);
+    clearInterval(historyTimer);
     const steps: Array<[string, () => Promise<unknown>]> = [
       ['stop agents', () => controller.stopAll()],
       ['stop vault watcher', () => vault.stop()],

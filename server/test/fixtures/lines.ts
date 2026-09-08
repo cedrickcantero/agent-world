@@ -23,4 +23,13 @@ export const userToolResult = JSON.stringify({
 });
 export const customTitle = JSON.stringify({ type: 'custom-title', customTitle: 'Host console rebuild', sessionId: 's1' });
 export const attachment = JSON.stringify({ type: 'attachment', attachment: { type: 'hook_non_blocking_error' }, timestamp: '2026-09-02T01:32:32.716Z' });
+// Shaped like the attachment records that actually dominate the head of a real transcript (521 of
+// them across the corpus, against 140 user and 5 assistant records): they state cwd, gitBranch and
+// a timestamp at top level. parseEntry drops them, which is why the history index reads raw records
+// instead. Kept separate from `attachment` above so entry.test's "ignores attachments" keeps its
+// original subject.
+export const attachmentCwd = JSON.stringify({
+  type: 'attachment', timestamp: '2026-09-02T01:29:00.000Z', cwd: '/Users/me/Workspace/warehouse-tools',
+  gitBranch: 'staging', sessionId: 's1', attachment: { type: 'new_directory', path: '/Users/me/Workspace/warehouse-tools' },
+});
 export const queueOp = JSON.stringify({ type: 'queue-operation', operation: 'enqueue', timestamp: '2026-09-02T01:21:11.653Z' });

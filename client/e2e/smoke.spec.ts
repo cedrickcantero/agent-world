@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
+import { collectSent } from './frames.js';
 
 // Phaser's JustDown() reads a per-key flag on the next animation frame. A Playwright
 // page.keyboard.press() sends keydown+keyup back to back with no gap, and in headless Chromium
@@ -72,28 +73,16 @@ test('note links walk you to the shelf and render the body', async ({ page }) =>
   await expect(page.locator('#panel .props')).toContainText('hub');
 });
 
-// Collects every outbound ClientMessage of the given type sent on the page's websocket. Attached
-// via page.on('websocket', ...) rather than reading wsClient state directly, so this asserts on
-// the actual bytes that left the browser, the same thing the real server would receive.
-function collectSent(page: Page, type: string): Record<string, unknown>[] {
-  const frames: Record<string, unknown>[] = [];
-  page.on('websocket', (ws) => {
-    ws.on('framesent', (frame) => {
-      try {
-        const msg = JSON.parse(String(frame.payload));
-        if (msg && msg.type === type) frames.push(msg);
-      } catch {
-        // not JSON (a ping frame, for example) - not a ClientMessage, ignore
-      }
-    });
-  });
-  return frames;
-}
-
 test('launch panel opens from the top bar and sends a well formed launch', async ({ page }) => {
   const sent = collectSent(page, 'agent:launch');
   await page.goto('/');
   await expect(page.locator('#topbar')).toContainText('1 working');
+  // agent:launch is a control message, and the fixture refuses an unsigned one exactly as the real
+  // server does (see openAgentPanel's own wait above). The token is fetched asynchronously once the
+  // socket opens, so submitting before it lands sent one out unsigned about one run in six, which
+  // the fixture silently refused: sent[0].token then failed the assertion below, or sent stayed
+  // empty and the expect.poll timed out, depending on how the race landed.
+  await page.waitForFunction(() => (window as any).__app?.net?.hasToken?.() === true);
   await page.locator('[data-launch]').click();
   await expect(page.locator('#launch-panel')).toBeVisible();
   await page.locator('#launch-panel [name=cwd]').fill('/tmp');

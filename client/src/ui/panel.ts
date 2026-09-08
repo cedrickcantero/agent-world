@@ -49,6 +49,20 @@ export class Panel {
   // against the new target so a draft typed for one agent is never carried into another agent's
   // box - reachable via the "parent: X" link or opening a different agent while one is composing.
   private lastAgentId: string | null = null;
+  /**
+   * Unsent message text, per agent, surviving both a re-render and a close.
+   *
+   * It used to live only in the input node, which was enough while the panel was a dock nothing
+   * else could dismiss. It is not enough now that all three overlays are mutually exclusive: one
+   * click on the history button or the attention pill closes this panel, and the close blanks the
+   * DOM, so a half-typed message was gone and reopening the same agent gave an empty box. The click
+   * itself blurs the input, so nothing about focus suppression saved it either.
+   *
+   * Keyed by agent id rather than held as one string, which is the same reason the restore below
+   * has always checked lastAgentId: a draft belongs to the agent it was typed for and must never
+   * appear in another agent's box.
+   */
+  private drafts = new Map<string, string>();
   private onClick = (ev: MouseEvent) => {
     const a = (ev.target as HTMLElement).closest('[data-note-id]') as HTMLElement | null;
     if (a) { ev.preventDefault(); this.onWalkTo(a.dataset.noteId!); return; }
@@ -105,7 +119,12 @@ export class Panel {
   private clearSentText(agentId: string, text: string) {
     if (this.lastAgentId !== agentId) return;
     const input = this.el.querySelector('[data-message-input]') as HTMLInputElement | null;
-    if (input && input.value.trim() === text) input.value = '';
+    if (input && input.value.trim() === text) {
+      input.value = '';
+      // The bank as well as the box: otherwise the next render would put the sent text straight
+      // back, and closing and reopening the panel would resurrect a message already delivered.
+      this.drafts.delete(agentId);
+    }
   }
 
   constructor(root: HTMLElement, private store: Store, private sender: Sender, private onWalkTo: (noteId: string) => void, permissions = new PermissionStore()) {
@@ -128,7 +147,36 @@ export class Panel {
 
   get target() { return this.current; }
 
+  /** Whether anything is showing, as a plain boolean. `open` is already taken here by the method
+   *  that opens a target, which is why exclusivePanels' ClosablePanel (a readonly `open` boolean,
+   *  which RosterPanel and HistoryPanel both satisfy directly) cannot be implemented by this class
+   *  as it stands. main.ts adapts the two names onto each other. */
+  get isOpen() { return this.current !== null; }
+
+  /**
+   * The overlay panels drawn over this one, closed when a target opens here. Injected from main.ts
+   * once every panel exists, and empty by default so a Panel built by a test or by any other
+   * caller needs no wiring.
+   *
+   * This has to live inside open() rather than being wrapped around the call sites the way the
+   * roster and the history panel are wrapped in main.ts, because most of the call sites are not in
+   * main.ts at all: WorldScene opens this panel on `E` over a highlighted sprite and again on
+   * arrival at the end of travelTo, which is where a desktop notification click and the `N` key
+   * both end up. Wrapping the two calls main.ts makes would have left those three uncovered.
+   *
+   * What it fixes: .history-panel is 340px wide at right: 10px with z-index 5, and #panel is 320px
+   * at right: 0 with no z-index at all, so an open history panel covered all but 10px of this one
+   * from y=40 down, including the whole permissions block with its Allow and Deny buttons. An
+   * agent asking to run a command, hidden behind a list of last month's sessions.
+   */
+  overlays: readonly { close(): void }[] = [];
+
   open(t: Target) {
+    // Only when the target actually changes. panelAction's 'refetch' reopens the current target to
+    // re-request a note body that was edited underneath us, and that is a redraw, not a user
+    // opening something: it must not reach out and close a panel the user just opened.
+    const changed = !!t && (this.current?.kind !== t.kind || this.current?.id !== t.id);
+    if (changed) for (const overlay of this.overlays) overlay.close();
     this.current = t;
     this.el.hidden = !t;
     if (t?.kind === 'note' && !this.bodies.has(t.id)) this.sender.send({ type: 'note:get', id: t.id });
@@ -225,6 +273,12 @@ export class Panel {
     const msgInput = this.el.querySelector('[data-message-input]') as HTMLInputElement | null;
     const hadFocus = !!msgInput && document.activeElement === msgInput;
     const draft = msgInput?.value ?? '';
+    // Banked before the rewrite, so it outlives a close as well as a re-render. An empty box
+    // forgets rather than banking '', or a cleared box would keep resurrecting itself.
+    if (previousAgentId) {
+      if (draft) this.drafts.set(previousAgentId, draft);
+      else this.drafts.delete(previousAgentId);
+    }
     const selStart = msgInput?.selectionStart ?? null;
     const selEnd = msgInput?.selectionEnd ?? null;
     this.el.innerHTML = html;
@@ -234,11 +288,16 @@ export class Panel {
     const newTail = this.el.querySelector('.tail');
     if (newTail && atBottom) newTail.scrollTop = newTail.scrollHeight;
     const sameAgent = this.current?.kind === 'agent' && previousAgentId === this.current.id;
-    if (draft && sameAgent) {
+    // From the bank, not from the node just destroyed: reopening an agent after a close has no
+    // previous node to read, and this is the only path that puts that text back. Caret and focus
+    // are restored only for a same-agent re-render, since those belong to a rewrite happening
+    // under the user's hands, not to a panel they have just reopened.
+    const restored = this.lastAgentId ? this.drafts.get(this.lastAgentId) : undefined;
+    if (restored) {
       const newMsgInput = this.el.querySelector('[data-message-input]') as HTMLInputElement | null;
       if (newMsgInput) {
-        newMsgInput.value = draft;
-        if (hadFocus) {
+        newMsgInput.value = restored;
+        if (hadFocus && sameAgent) {
           newMsgInput.focus();
           if (selStart !== null && selEnd !== null) newMsgInput.setSelectionRange(selStart, selEnd);
         }

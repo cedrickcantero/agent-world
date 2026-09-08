@@ -6,8 +6,26 @@ import type { Config } from '../../src/config.js';
 import type { AgentController } from '../../src/control/types.js';
 import { WorldStore } from '../../src/world.js';
 import { startServer } from '../../src/ws.js';
+import { SessionIndex } from '../../src/history/indexer.js';
+import { EventLog } from '../../src/history/eventLog.js';
 import { InterruptPolicy } from '../../src/awareness/policy.js';
 import { makeDispatch } from '../../src/awareness/dispatch.js';
+import { mkdtemp } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+// Never refreshed: this suite exercises the dispatch seam, not the history index, so an
+// instance that always reports zero sessions is enough to satisfy startServer's signature.
+const stubSessionIndex = () => new SessionIndex({ claudeHome: '/dev/null', cachePath: '/dev/null/index.json' });
+
+// A freshly loaded, empty EventLog in its own temp directory: this suite exercises the dispatch
+// seam, not the event log itself.
+async function freshEventLog(): Promise<EventLog> {
+  const dir = await mkdtemp(join(tmpdir(), 'aw-dispatchlog-'));
+  const log = new EventLog(join(dir, 'events.jsonl'));
+  await log.load();
+  return log;
+}
 
 /**
  * The seam nothing crossed before: a real websocket server, the real InterruptPolicy, and the real
@@ -52,7 +70,7 @@ async function harness() {
   const agents = new FakeAgents();
   const vault = new FakeVault();
   const store = new WorldStore(agents as any, vault as any);
-  const server = await startServer({ port: 0 } as Config, store, vault as any, stubController());
+  const server = await startServer({ port: 0 } as Config, store, vault as any, stubController(), stubSessionIndex(), await freshEventLog());
   const notified: string[] = [];
   const policy = new InterruptPolicy();
   const dispatch = makeDispatch({

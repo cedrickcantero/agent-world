@@ -175,7 +175,7 @@ reports that way, including the path ones. The socket path is not part of the `A
 websocket needs no control token, and the inbox paths of your live sessions have no business
 being published there.
 
-`agent:openTerminal` (agent id) is one of the four token gated control messages (see Security,
+`agent:openTerminal` (agent id) is one of the token gated control messages (see Security,
 below). The server writes a small `.command` script that `cd`s into the agent's working directory
 and runs `claude --resume <sessionId>`, then opens it with Terminal.app.
 
@@ -191,6 +191,28 @@ carried over the websocket as `{ type: 'event', event }`, and every connected cl
 event unconditionally: the attention pill's count, the `needs-you` marker on the agent's overlay
 label and minimap dot, and the one shared chime all read straight from that stream. What the server
 withholds is never the event itself, only whether it also raises a desktop interrupt.
+
+Both the events and which of them you have read live in `${DATA_DIR}/events.jsonl`, an append-only
+log the server folds back into memory on startup, not only in the page: reading an event, whichever
+of the three ways that happens, sends `event:read` back over the same socket, and the server appends
+a read marker rather than rewriting the event's own line. On every connect, right after replaying
+the log's recent events, the server sends the client its own `event:read` for whatever of those it
+already knows is read, so a refresh or a reconnect shows the same backlog you left it in rather than
+turning it unread again. The client applies that replay without echoing it straight back as a write,
+since doing so would turn every reconnect into one write per already-read event, a loop that only
+grows as the backlog does. A read made while the socket is down is held rather than dropped, and
+flushed once the new connection has its control token, so clearing rows while the page says it is
+reconnecting survives the reconnect too. A read is also broadcast to the other connected clients as
+it is recorded, so two open tabs cannot disagree about what you have already dealt with.
+
+The file is compacted when it passes ten thousand lines, and a compaction rewrites it down to at
+most five thousand LINES, which is not the same as five thousand events: events older than thirty
+days go, and what is left is taken newest first, each event charged one line for itself and a
+second for its read marker if it has one. So the floor is five thousand events when none of them
+has been read and two and a half thousand when all of them have, which is the case worth planning
+for, since reading is what the queue is for. The gap between the two figures is deliberate. A
+rewrite that filled the file back up to the size that triggered it re-triggered on the very next
+append, which is a full file rewrite for every event that arrives.
 
 That withholding turns on one distinction: `owned` versus watched. An agent this server launched
 through the SDK is `owned`, and its events are always eligible to interrupt you, because you fired
@@ -240,6 +262,66 @@ closes because it is drawn over the top of the detail panel it just asked for, a
 too. A row for an agent that has left reads `has left`, and clicking it only marks that event read
 and leaves the roster open, so a batch of them can be cleared in one go: there is nowhere left to
 walk to, so travel is skipped rather than sending the avatar to an empty tile.
+
+## History
+
+Where the roster answers "what needs me right now," the `history` button in the top bar answers
+"what has already happened," and it reaches further back than the roster ever can: the roster only
+ever shows sessions that are live this instant, while history reads whatever Claude Code has already
+written to `$CLAUDE_HOME/projects`, whether or not this app was open, or even running, when a given
+session happened. Opening the panel asks the server for `history:sessions` fresh every time (a plain
+read, no control token), so closing it and opening it again later reflects sessions that finished in
+between rather than showing whatever the last open left behind.
+
+Three tabs, plus a filter that means something on the first of them alone:
+
+- **Sessions** lists the sessions the server's transcript index could summarize, newest first: the
+  transcript's own title when it set one, otherwise the same project-plus-short-id fallback a live
+  session uses, so a session is not called one thing while it runs and something else once it is
+  history. A row also carries when the session ran and how long it took, the first as a time ago
+  within the day and as a local calendar date beyond that, since a hundred-odd undated rows leave
+  list position as the only way to place anything in time. The newest fifty are drawn and the rest
+  are counted in a line beneath them, for the same reason the project chart stops at ten and a
+  note's link list stops at forty: the index grows with the transcript directory and nothing ever
+  removes an entry. The cap is a drawing limit and not a search one, so the filter below still
+  reaches every session, which is how you get at the ones past the fiftieth. The index never reads a transcript whole, only its first and last 64KB (on a real machine
+  that is 110 files totalling 440MB, averaging about 4MB each, and parsing all of that is not
+  something this feature can afford), rescanned every `HISTORY_POLL_MS` (see Configuration, above)
+  since a past session's summary cannot change between scans anyway. The filter narrows this tab
+  alone, a case insensitive substring against the displayed name, project and working directory; the
+  other two tabs ignore whatever is typed there, since neither is a list of things with a name to
+  search. A transcript the index could stat but not read at all is counted rather than shown, and if
+  that count is nonzero this tab says so beneath the list, so an incomplete index reads as incomplete
+  rather than merely short. Clicking a row sends `session:open` (the session id and its working
+  directory, both required and both validated as strings before either touches a generated script)
+  and leaves the panel open, unlike the roster's own row click: the server writes the same kind of
+  `.command` script `agent:openTerminal` does, `cd`s into the session's own directory, runs
+  `claude --resume <sessionId>`, and opens it in a new Terminal.app window. Unlike that live link,
+  there is no running agent behind a history row to shell out to directly, which is why the id and
+  the directory have to ride along on the click itself rather than being looked up from a registry.
+
+- **Events** is the same event stream the roster and the attention pill already read (see Attention,
+  above), shown here newest first rather than ranked by who needs you, with an already read row
+  dimmed rather than dropped. It is a window on that stream and not the whole of it: the page holds
+  the last fifty events and the server replays that many on connect, while the log behind them
+  keeps thirty days. Once the list is at that fifty the tab says so, rather than looking like a
+  complete record that happens to start in the middle of last Tuesday. Nothing here is clickable: reading an event, which clears its
+  pill count, stays the roster's job, and a history row that silently marked something read on a
+  glance would sit oddly in a tab that is about looking back rather than acting.
+
+- **Stats** counts the same sessions the Sessions tab lists, two ways: a bar per day for the last 30
+  local calendar days, bucketed by each session's own end time and never by UTC, so a session near
+  local midnight lands on the right day no matter which timezone this server happens to run in; and
+  a bar per project, busiest first and capped at ten so a machine with dozens of projects does not
+  render as a wall of one-session bars. Either chart draws nothing rather than a row of zero-height
+  bars when it has nothing real to say, every indexed session older than 30 days, say, which is a
+  real case and not a bug.
+
+Nothing on any of the three tabs is recorded by this app. The sessions are Claude Code's own
+transcripts, read where they already live and never copied; the only state this feature adds is the
+transcript index cache, so an unchanged file is never re-read on the next scan, and the event log
+already described in Attention, above. Both live under `DATA_DIR`, at `${DATA_DIR}/index.json` and
+`${DATA_DIR}/events.jsonl`, the one directory this server writes to at all.
 
 ## Projects on the floor
 
@@ -316,6 +398,7 @@ under different roots apart.
 | PROJECT_DIRS | unset | colon-separated workspace roots; every directory one level down becomes a desk on the floor (see Projects on the floor, above) |
 | PORT | 4310 | server port |
 | POLL_MS | 1000 | transcript poll interval |
+| HISTORY_POLL_MS | 60000 | how often the transcript history index rescans; deliberately much slower than POLL_MS, since a past session's summary cannot change |
 | LIVE_WINDOW | 300000 | ms of quiet before a transcript-only session is dropped |
 | IDLE_AFTER | 120000 | ms of quiet before an agent shows idle |
 | SUBAGENT_GRACE | 60000 | ms after a subagent ends its turn before it shows done |
@@ -323,6 +406,7 @@ under different roots apart.
 | DEV_CLIENT_PORT | 5173 | Vite dev server port; its origin is accepted by the websocket check in development |
 | PERMISSION_TIMEOUT | 600000 | ms an agent's tool-approval request waits before it is denied automatically |
 | NOTIFY | 1 | set to 0 to disable the macOS notification sink; every in-app channel is unaffected |
+| DATA_DIR | ~/.agent-world | where the transcript index cache and the event log live; the first persistent state this server writes, kept out of CLAUDE_HOME which belongs to Claude Code |
 | SOCKET_HALF_CLOSE_MS | 150 | ms between writing a message frame into an external session's inbox socket and half closing the connection; raise it if messages are intermittently lost |
 
 ## Security
@@ -342,8 +426,11 @@ that point the origin check is not what is protecting anything.
 Allowing a missing `Origin` is what keeps non-browser clients (this repo's test suites, the
 Playwright fixture, curl) working, and in phase 1 that only exposed reads. Launching an agent is
 code execution as this user, in any directory, so the control messages `agent:launch`,
-`agent:send`, `agent:permission`, `agent:openTerminal` and `agent:watch` additionally require a
-token generated once per server run. That list lives once, as `CONTROL_MESSAGE_TYPES` in
+`agent:send`, `agent:permission`, `agent:openTerminal`, `agent:watch`, `event:read` and
+`session:open` additionally require a token generated once per server run. The last two arrived
+with the history sub-project: `session:open` runs `claude --resume` on a past session, which is
+the same code execution `agent:openTerminal` is gated for, and `event:read` writes to the
+server's own event log, which is state a stranger on the port has no business editing. That list lives once, as `CONTROL_MESSAGE_TYPES` in
 `shared/src/protocol.ts`, and both the server (which enforces the token) and the client (which
 attaches it) import it: a hand-written mirror on either side is how `agent:watch` was once gated by
 the server and never signed by the client.
@@ -363,6 +450,13 @@ What that does and does not protect:
   send an `Origin` header of its own choosing and read the token from `/control-token`, exactly as
   the page does. Closing that would mean refusing a missing `Origin` outright, which would lock out
   the test suites and the fixture.
+- `history:sessions` is deliberately not token gated either, and it is the widest read this server
+  offers. It is a read, and the token gates code execution rather than reading, so the rule is
+  applied consistently. But it is worth being precise about what a local process that opens the
+  socket now gets for one unsigned message: every working directory, project name, transcript
+  title, model and git branch the index found on disk, for every Claude Code session this machine
+  has ever run, not only the ones live right now. The read-only half of phase 1 exposed the current
+  world; this exposes the whole history of it. Same trust boundary, materially more behind it.
 - `client:presence` is deliberately not token gated: it is a client describing itself, not an
   action on an agent. It does now decide something, though, since the server routes a desktop
   interrupt on it, so a local process that keeps reporting `{focused: true}` can silence every

@@ -1,7 +1,7 @@
 import { WebSocketServer } from 'ws';
 import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
-import { CONTROL_MESSAGE_TYPES, type ClientMessage, type ServerMessage, type WorldState } from '@agent-world/shared';
+import { CONTROL_MESSAGE_TYPES, type ClientMessage, type ServerMessage, type SessionSummary, type WorldState } from '@agent-world/shared';
 
 const TILE = 32;
 const FIXTURE_AGENT_ID = 'sess1';
@@ -36,6 +36,23 @@ const CONTROL_TOKEN = `fixture-${randomUUID()}`;
 // green. See awareness.spec.ts's presence test.
 const presenceLog: Array<{ focused: boolean; canNotify: boolean }> = [];
 
+// Two hand written past sessions for the history panel's history:sessions answer. Computed off
+// Date.now() rather than hardcoded, so perDay's 30 day window (see historyData.ts) still has them
+// in range no matter how old this fixture gets. One titled, one not, and in different projects, so
+// the sessions list, the filter and both charts all have something real to render.
+const HISTORY_SESSIONS: SessionSummary[] = [
+  {
+    sessionId: 'hist-titled', cwd: '/w/demo', project: 'demo',
+    startedAt: Date.now() - 3_600_000, endedAt: Date.now() - 3_000_000, durationMs: 600_000,
+    bytes: 45_000, title: 'Fix the flaky launch test', model: 'claude-opus-4', gitBranch: 'main',
+  },
+  {
+    sessionId: 'hist-untitled', cwd: '/w/other', project: 'other',
+    startedAt: Date.now() - 7_200_000, endedAt: Date.now() - 7_000_000, durationMs: 200_000,
+    bytes: 12_000,
+  },
+];
+
 const http = createServer((req, res) => {
   if (req.method === 'POST' && (req.url ?? '').startsWith('/control-token')) {
     res.writeHead(200, { 'content-type': 'application/json' });
@@ -57,6 +74,12 @@ wss.on('connection', (ws) => {
     const m = JSON.parse(String(d)) as ClientMessage;
     if (CONTROL_MESSAGE_TYPES.has(m.type) && (m as { token?: string }).token !== CONTROL_TOKEN) {
       ws.send(JSON.stringify({ type: 'error', message: `${m.type} requires this server run's control token` } satisfies ServerMessage));
+      return;
+    }
+    // Mirrors server/src/ws.ts's history:sessions handler: a read, so it needs no control token and
+    // answers straight off the hand written fixture list above rather than a real transcript scan.
+    if (m.type === 'history:sessions') {
+      ws.send(JSON.stringify({ type: 'history:sessions', sessions: HISTORY_SESSIONS, unreadable: 0 } satisfies ServerMessage));
       return;
     }
     if (m.type === 'note:get') {

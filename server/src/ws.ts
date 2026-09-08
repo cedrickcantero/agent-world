@@ -16,6 +16,8 @@ import { CONTROL_MESSAGE_TYPES, type ClientMessage, type ServerMessage, type Wor
 import { allowedOrigins, isLoopbackHost, type Config } from './config.js';
 import type { WorldStore } from './world.js';
 import type { VaultTracker } from './vault/vaultTracker.js';
+import type { SessionIndex } from './history/indexer.js';
+import type { EventLog } from './history/eventLog.js';
 import { SendFailure, type AgentController } from './control/types.js';
 import { writeOwned, readOwned } from './control/owned.js';
 
@@ -73,12 +75,32 @@ export function pickNotifier<T>(clients: Iterable<T>, presenceByClient: Readonly
 // session, since claude --resume itself has already started running from the shell it launched.
 const SCRIPT_CLEANUP_DELAY_MS = 5000;
 
+/** Whether a string is safe to hand to `claude --resume` as its value.
+ *
+ *  shQuote already makes any string harmless to the SHELL, but the shell is not the only parser in
+ *  the line: `claude --resume [value]` takes an OPTIONAL value, so a correctly quoted argument that
+ *  merely BEGINS with a dash is read by claude as a flag of its own rather than as the session to
+ *  resume. Session ids are not something the server invents either. They are the basenames of the
+ *  transcript files on disk, so a file planted at
+ *  `$CLAUDE_HOME/projects/<anything>/--some-flag.jsonl` would otherwise appear in the history panel
+ *  as an ordinary row and run `claude --resume --some-flag` on a click.
+ *
+ *  The rule is a leading alphanumeric followed by an id-shaped tail, which every real session id
+ *  satisfies (all 110 on the machine this was measured on are UUIDs). Deliberately looser than a
+ *  UUID pattern: refusing a legitimate id would silently break the one thing the row does, and the
+ *  property that actually closes the hole is only that the value cannot start with a dash and
+ *  cannot carry a path separator or whitespace.
+ */
+function isSafeSessionId(v: string): boolean {
+  return /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(v);
+}
+
 /** Opens Terminal.app on a small generated script that cds into the agent's cwd and resumes its
  *  session, so `open -a Terminal` (the only supported way to hand Terminal.app a command to run)
  *  never has to interpolate agent-supplied text into a shell string passed through execFile. */
 async function openTerminalFor(cwd: string, sessionId: string): Promise<void> {
   const scriptPath = join(tmpdir(), `agent-world-resume-${randomUUID()}.command`);
-  const script = `#!/bin/bash\ncd ${shQuote(cwd)} || exit 1\nexec claude --resume ${shQuote(sessionId)}\n`;
+  const script = `#!/bin/bash\ncd -- ${shQuote(cwd)} || exit 1\nexec claude --resume ${shQuote(sessionId)}\n`;
   // 0o700: os.tmpdir() falls back to the world-readable /tmp when TMPDIR is unset, and this
   // script embeds the agent's cwd, so it must not be readable by other local users.
   await writeFile(scriptPath, script, { mode: 0o700 });
@@ -92,7 +114,12 @@ async function openTerminalFor(cwd: string, sessionId: string): Promise<void> {
   setTimeout(() => { unlink(scriptPath).catch(() => {}); }, SCRIPT_CLEANUP_DELAY_MS).unref();
 }
 
-export async function startServer(cfg: Config, store: WorldStore, vault: VaultTracker, controller: AgentController) {
+// Exported as a replaceable property rather than called directly, so tests can observe the
+// request without really opening Terminal.app. Both handlers go through it, so neither can
+// drift into calling the real opener behind a test's back.
+export const terminal = { open: openTerminalFor };
+
+export async function startServer(cfg: Config, store: WorldStore, vault: VaultTracker, controller: AgentController, sessionIndex: SessionIndex, eventLog: EventLog) {
   const app = Fastify({ logger: false });
   await app.register(websocket);
 
@@ -142,13 +169,9 @@ export async function startServer(cfg: Config, store: WorldStore, vault: VaultTr
   /** Whether any still-connected client has asked to be interrupted about this agent. */
   const isWatched = (agentId: string) => [...watchedByClient.values()].some((s) => s.has(agentId));
 
-  // The events delivered since this server started, newest last, capped. It exists so a page that
-  // refreshes or reconnects does not silently lose its whole attention queue: the queue lives only
-  // in the page, nothing persists it, and the policy's `seen` set means re-deriving the same events
-  // would be suppressed as duplicates rather than replayed. Matches the client's own EVENT_MAX, so
-  // a replay can never be longer than the list it is refilling.
-  const RECENT_EVENT_MAX = 50;
-  const recentEvents: WorldEvent[] = [];
+  // How many of the log's most recent events are replayed to a freshly connected client. Matches
+  // the client's own EVENT_MAX, so a replay can never be longer than the list it is refilling.
+  const REPLAY_MAX = 50;
 
   /**
    * Sends one event to every client, giving the interrupt line to at most one of them. Two open
@@ -165,10 +188,10 @@ export async function startServer(cfg: Config, store: WorldStore, vault: VaultTr
     for (const c of clients) {
       send(c, { type: 'event', event: c === target ? { ...base, interrupt: opts.interrupt } : base });
     }
-    // Stored WITHOUT interrupt or sound: a replay must never re-notify or re-chime for something
-    // that already happened, and those two flags are the only thing that would make it.
-    recentEvents.push(event);
-    if (recentEvents.length > RECENT_EVENT_MAX) recentEvents.splice(0, recentEvents.length - RECENT_EVENT_MAX);
+    // Persisted WITHOUT interrupt or sound: a replay must never re-notify or re-chime for something
+    // that already happened, and those two flags are the only thing that would make it. Best
+    // effort and fire and forget: append() never throws, and deliver() itself is not async.
+    void eventLog.append(event);
   };
 
   // How the page the server serves, and the Vite dev client through its proxy, learn the secret.
@@ -191,10 +214,20 @@ export async function startServer(cfg: Config, store: WorldStore, vault: VaultTr
     // Rebuild this page's attention queue after a refresh or a reconnect. Oldest first, because
     // the client's EventStore unshifts, so replaying in order leaves it newest-first as usual.
     //
-    // Bounded and deliberately dumb. Read state is not restored (it never left the page), so an
-    // event you had already dealt with comes back unread; that is the accepted cost. Losing the
-    // event altogether, which is what happened before, is not.
+    // Bounded on BOTH halves, and backed by the log rather than an in-process array, so the backlog
+    // survives a server restart too. Followed by one event:read naming which of the events just
+    // sent are already read, so a reconnecting page knows what it has already dealt with instead of
+    // showing a cleared backlog as unread again.
+    //
+    // Both bounds go through the log's own accessors rather than through events() and readIds().
+    // The replay used to copy the entire event array to keep fifty of it, and the read frame used
+    // to carry the whole read set: the log holds thirty days of events plus up to a compaction
+    // cycle's headroom, so that frame was plausibly tens of thousands of ids on a heavy month, sent
+    // on every connect and every reconnect. Ids for events the client was never sent told it
+    // nothing it could use.
+    const recentEvents = eventLog.recent(REPLAY_MAX);
     for (const event of recentEvents) send(socket, { type: 'event', event });
+    send(socket, { type: 'event:read', ids: eventLog.readAmong(recentEvents.map((e) => e.id)) });
     socket.on('message', async (data) => {
       try {
         let parsed: unknown;
@@ -220,6 +253,19 @@ export async function startServer(cfg: Config, store: WorldStore, vault: VaultTr
           const mine = watchedByClient.get(socket) ?? new Set<string>();
           if (msg.watch) mine.add(msg.agentId); else mine.delete(msg.agentId);
           watchedByClient.set(socket, mine);
+          return;
+        }
+        if (msg.type === 'event:read') {
+          if (typeof msg.id !== 'string') return send(socket, { type: 'error', message: 'id must be a string' });
+          void eventLog.markRead(msg.id);
+          // Told to the other tabs immediately, not only to the next connection. Events are already
+          // broadcast to every client unconditionally, so a read that was not would leave two open
+          // tabs disagreeing about the same queue: clear a row in one and the other keeps counting
+          // it, marking its character and lighting its minimap dot, until it happens to reload.
+          //
+          // Not sent back to the tab that reported it: it is the one that already knows, and its
+          // own echo guard would drop the message anyway (client/src/state/store.ts).
+          for (const c of clients) if (c !== socket) send(c, { type: 'event:read', ids: [msg.id] });
           return;
         }
         if (msg.type === 'note:get') {
@@ -275,12 +321,52 @@ export async function startServer(cfg: Config, store: WorldStore, vault: VaultTr
           controller.respondToPermission(msg.agentId, msg.requestId, msg.decision);
           return;
         }
+        if (msg.type === 'history:sessions') {
+          return send(socket, {
+            type: 'history:sessions',
+            sessions: sessionIndex.sessions(),
+            unreadable: sessionIndex.unreadable,
+          });
+        }
         if (msg.type === 'agent:openTerminal') {
           const agent = store.snapshot().agents.find((a) => a.id === msg.agentId);
           if (!agent) return send(socket, { type: 'error', message: `unknown agent ${msg.agentId}` });
+          const sessionId = agent.id.split('/')[0];
+          // Checked here for exactly the reason session:open checks below, and resolving the agent
+          // first buys nothing: an agent id IS a transcript basename (agentTracker discovers these
+          // by reading the same directory the history index reads), so a planted file becomes a
+          // live agent in the world and its terminal button carries that name into claude's argv.
+          if (!isSafeSessionId(sessionId)) {
+            return send(socket, { type: 'error', message: `refusing to resume ${sessionId}` });
+          }
           try {
-            const sessionId = agent.id.split('/')[0];
-            await openTerminalFor(agent.cwd, sessionId);
+            await terminal.open(agent.cwd, sessionId);
+          } catch (e) {
+            send(socket, { type: 'error', message: e instanceof Error ? e.message : String(e) });
+          }
+          return;
+        }
+        if (msg.type === 'session:open') {
+          // Validated here rather than trusted: both of these come straight from the client and are
+          // about to become a path and an argument in a generated script. agent:openTerminal above
+          // needs the same id check for the same reason, since the agent it resolves was itself
+          // discovered from a filename rather than created by this server.
+          if (typeof msg.sessionId !== 'string' || typeof msg.cwd !== 'string') {
+            return send(socket, { type: 'error', message: 'sessionId and cwd must be strings' });
+          }
+          // The type check above is not the validation this needs: see isSafeSessionId for why a
+          // well quoted sessionId is still dangerous once claude, rather than the shell, parses it.
+          if (!isSafeSessionId(msg.sessionId)) {
+            return send(socket, { type: 'error', message: `refusing to resume ${msg.sessionId}` });
+          }
+          // Checked the same way agent:launch checks its cwd. Without it the generated script's cd
+          // fails inside a Terminal window that then closes, so the click appears to do nothing at
+          // all and the socket is told nothing either.
+          if (!(await isDirectory(msg.cwd))) {
+            return send(socket, { type: 'error', message: `not a directory: ${msg.cwd}` });
+          }
+          try {
+            await terminal.open(msg.cwd, msg.sessionId);
           } catch (e) {
             send(socket, { type: 'error', message: e instanceof Error ? e.message : String(e) });
           }

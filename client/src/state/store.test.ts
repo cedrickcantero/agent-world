@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import type { Agent, Desk, Note, WorldEvent, WorldState } from '@agent-world/shared';
+import type { Agent, ClientMessage, Desk, Note, SessionSummary, WorldEvent, WorldState } from '@agent-world/shared';
 import { Store } from './store.js';
 
 const agent = (id: string): Agent => ({ id, kind: 'session', name: id, project: 'p', cwd: '/p', startedAt: 0, lastActivityAt: 0, status: 'working', tail: [], tasks: [], messageable: false, owned: false, spriteIndex: 0, position: { x: 1, y: 1 } });
@@ -8,6 +8,15 @@ const desk = (path: string): Desk => ({ id: path, name: path.split('/').pop()!, 
 const worldEvent = (over: Partial<WorldEvent> = {}): WorldEvent => ({
   id: 'e1', kind: 'turn:ended', agentId: 'a', agentName: 'a', project: 'p', owned: true, at: 0, ...over,
 });
+const summary = (over: Partial<SessionSummary> = {}): SessionSummary => ({
+  sessionId: 's1', cwd: '/w/demo', project: 'demo', startedAt: 0, endedAt: 1,
+  durationMs: 1, bytes: 10, ...over,
+});
+// A connection that is both open and signed with this run's control token, which is what an
+// event:read now requires. setConnected on its own is deliberately not enough: the socket is open a
+// round trip before the token lands, and a read sent in that window goes out unsigned and is
+// refused. See Store.signed.
+const signedConnection = (s: Store) => { s.setConnected(true); s.setSigned(true); };
 const snapshot = (): WorldState => ({ agents: [agent('a')], notes: [note('V/n')], vaults: [{ id: 'V', name: 'V', path: '/v', noteCount: 1 }], links: [], desks: [], cubicles: [], parseFailures: 0, map: { width: 51, height: 20, dividerX: 23 } });
 
 describe('Store', () => {
@@ -143,6 +152,148 @@ describe('Store', () => {
     expect(s.events.isRead('other')).toBe(false);
   });
 
+  it('marks the ids an incoming event:read names', () => {
+    const s = new Store();
+    s.apply({ type: 'event', event: worldEvent({ id: 'a' }) });
+    expect(s.events.isRead('a')).toBe(false);
+    s.apply({ type: 'event:read', ids: ['a'] });
+    expect(s.events.isRead('a')).toBe(true);
+  });
+
+  it('tells the server when something is marked read', () => {
+    const sent: ClientMessage[] = [];
+    const s = new Store({ send: (m) => sent.push(m) });
+    signedConnection(s);
+    s.apply({ type: 'event', event: worldEvent({ id: 'a' }) });
+    s.events.markRead('a');
+    expect(sent).toEqual([{ type: 'event:read', id: 'a' }]);
+  });
+
+  // The defect: wsClient drops a message when the socket is not open, and reportNewlyRead advances
+  // its snapshot of what is read whether or not anything went out, so a read made during a
+  // reconnect gap was lost and nothing ever retried it. The page still looked right, because the
+  // local store had it and the echo guard guaranteed it would never be sent, and a refresh brought
+  // the row back.
+  it('holds a read made while the socket is down and sends it on the next flush', () => {
+    const sent: ClientMessage[] = [];
+    const s = new Store({ send: (m) => sent.push(m) });
+    s.apply({ type: 'event', event: worldEvent({ id: 'a' }) });
+    s.apply({ type: 'event', event: worldEvent({ id: 'b' }) });
+
+    s.events.markRead('a');
+    s.events.markRead('b');
+    expect(sent).toEqual([]);
+
+    signedConnection(s);
+    s.flushPendingReads();
+    expect(sent).toEqual([{ type: 'event:read', id: 'a' }, { type: 'event:read', id: 'b' }]);
+  });
+
+  it('keeps holding a read that still cannot be sent, and never sends it twice', () => {
+    const sent: ClientMessage[] = [];
+    const s = new Store({ send: (m) => sent.push(m) });
+    s.apply({ type: 'event', event: worldEvent({ id: 'a' }) });
+    s.events.markRead('a');
+
+    // A flush while still down changes nothing and loses nothing.
+    s.flushPendingReads();
+    expect(sent).toEqual([]);
+
+    signedConnection(s);
+    s.flushPendingReads();
+    s.flushPendingReads();
+    expect(sent).toEqual([{ type: 'event:read', id: 'a' }]);
+  });
+
+  // The gap between the socket opening and the control token landing is only one round trip, but
+  // agent:permission:resolved and agent:remove both mark events read, so a live event arriving just
+  // after a reconnect lands squarely in it. A read sent there carries no token (JSON.stringify drops
+  // the undefined key), the server refuses it, and reportNewlyRead has already advanced its snapshot,
+  // so nothing ever retries it: the row comes back on the next refresh.
+  it('holds a read made on a connection that is open but not yet signed', () => {
+    const sent: ClientMessage[] = [];
+    const s = new Store({ send: (m) => sent.push(m) });
+    s.setConnected(true);
+    s.apply({ type: 'event', event: worldEvent({ id: 'a' }) });
+    s.events.markRead('a');
+    expect(sent).toEqual([]);
+
+    s.setSigned(true);
+    s.flushPendingReads();
+    expect(sent).toEqual([{ type: 'event:read', id: 'a' }]);
+  });
+
+  // The shape of a failed control-token fetch: the socket is back, but there is no token to sign
+  // with. fetchControlToken returns null rather than throwing, so this path used to be
+  // indistinguishable from success. The flush cleared the held set up front and re-dispatched into a
+  // gate that only checked `connected`, so every held read went out unsigned, was refused, and was
+  // gone from the client for good.
+  it('keeps every held read when a flush finds the connection unsigned', () => {
+    const sent: ClientMessage[] = [];
+    const s = new Store({ send: (m) => sent.push(m) });
+    s.apply({ type: 'event', event: worldEvent({ id: 'a' }) });
+    s.apply({ type: 'event', event: worldEvent({ id: 'b' }) });
+    s.events.markRead('a');
+    s.events.markRead('b');
+
+    s.setConnected(true);
+    s.flushPendingReads();
+    expect(sent).toEqual([]);
+
+    // A later connection that does get a token still finds both of them held.
+    s.setSigned(true);
+    s.flushPendingReads();
+    expect(sent).toEqual([{ type: 'event:read', id: 'a' }, { type: 'event:read', id: 'b' }]);
+  });
+
+  // A token belongs to one server run. Carrying a signature across a drop would let the next
+  // connection sign with a dead run's secret, which is the same refused read by another route.
+  it('forgets the signature when the connection drops', () => {
+    const sent: ClientMessage[] = [];
+    const s = new Store({ send: (m) => sent.push(m) });
+    signedConnection(s);
+    s.setConnected(false);
+    expect(s.signed).toBe(false);
+
+    s.setConnected(true);
+    s.apply({ type: 'event', event: worldEvent({ id: 'a' }) });
+    s.events.markRead('a');
+    expect(sent).toEqual([]);
+  });
+
+  // Without this guard, applying the server's replay would send one write straight back per id on
+  // every reconnect, which is a loop that grows with the backlog.
+  it('does not tell the server about an id it was just told about', () => {
+    const sent: ClientMessage[] = [];
+    const s = new Store({ send: (m) => sent.push(m) });
+    s.apply({ type: 'event', event: worldEvent({ id: 'a' }) });
+    s.apply({ type: 'event:read', ids: ['a'] });
+    expect(sent).toEqual([]);
+  });
+
+  // suppressReadEcho used to be set and cleared around the loop with no try/finally, so a listener
+  // that threw left it stuck on and no local read was ever reported again for the life of the page.
+  it('does not wedge the echo guard when a listener throws', () => {
+    const sent: ClientMessage[] = [];
+    const s = new Store({ send: (m) => sent.push(m) });
+    signedConnection(s);
+    s.apply({ type: 'event', event: worldEvent({ id: 'a' }) });
+    s.apply({ type: 'event', event: worldEvent({ id: 'b' }) });
+
+    let boom = true;
+    s.events.on(() => { if (boom) { boom = false; throw new Error('a listener blew up'); } });
+    expect(() => s.apply({ type: 'event:read', ids: ['a'] })).toThrow('a listener blew up');
+
+    s.events.markRead('b');
+    expect(sent).toEqual([{ type: 'event:read', id: 'b' }]);
+  });
+
+  it('works with no sender at all', () => {
+    const s = new Store();
+    s.apply({ type: 'event', event: worldEvent({ id: 'a' }) });
+    expect(() => s.events.markRead('a')).not.toThrow();
+  });
+
   it('tracks connection state', () => {
     const s = new Store();
     const events: any[] = [];
@@ -150,5 +301,70 @@ describe('Store', () => {
     s.setConnected(true);
     expect(s.connected).toBe(true);
     expect(events[0]).toEqual({ type: 'connection', connected: true });
+  });
+
+  it('holds the sessions the server sends and emits', () => {
+    const s = new Store();
+    const seen: string[] = [];
+    s.on((e) => seen.push(e.type));
+    s.apply({ type: 'history:sessions', sessions: [summary()], unreadable: 2 });
+    expect(s.sessions.map((x) => x.sessionId)).toEqual(['s1']);
+    expect(s.sessionsUnreadable).toBe(2);
+    expect(seen).toEqual(['history']);
+  });
+
+  it('replaces the previous list rather than appending to it', () => {
+    const s = new Store();
+    s.apply({ type: 'history:sessions', sessions: [summary({ sessionId: 'a' })], unreadable: 0 });
+    s.apply({ type: 'history:sessions', sessions: [summary({ sessionId: 'b' })], unreadable: 0 });
+    expect(s.sessions.map((x) => x.sessionId)).toEqual(['b']);
+  });
+
+  it('asks the server for the index', () => {
+    const sent: ClientMessage[] = [];
+    const s = new Store({ send: (m) => sent.push(m) });
+    s.requestSessions();
+    expect(sent).toEqual([{ type: 'history:sessions' }]);
+  });
+
+  it('asking with no sender does not throw', () => {
+    expect(() => new Store().requestSessions()).not.toThrow();
+  });
+
+  // The index is pulled, never pushed, and the panel asks exactly once when it opens. The answer to
+  // that ask died with the old connection, so without a repeat the panel showed the pre-gap list (or
+  // "No sessions yet", if it was opened during the gap) until somebody closed and reopened it.
+  // Presence is re-reported on connect for the same reason; sessions were the one thing that was not.
+  it('re-asks for the session index every time the connection comes back', () => {
+    const sent: ClientMessage[] = [];
+    const s = new Store({ send: (m) => sent.push(m) });
+    s.setConnected(true);
+    s.requestSessions();
+    s.setConnected(false);
+    s.setConnected(true);
+    expect(sent.filter((m) => m.type === 'history:sessions')).toHaveLength(2);
+  });
+
+  // The sender here drops what is sent while the socket is down, exactly as wsClient does, so the
+  // panel's ask reaches nobody. It has to be repeated once the connection is back.
+  it('answers a request made while the socket was down on the next connect', () => {
+    const arrived: ClientMessage[] = [];
+    let up = false;
+    const s = new Store({ send: (m) => { if (up) arrived.push(m); } });
+
+    s.requestSessions();
+    expect(arrived).toEqual([]);
+
+    up = true;
+    s.setConnected(true);
+    expect(arrived).toEqual([{ type: 'history:sessions' }]);
+  });
+
+  // Nothing has asked, so a reconnect must not make the server read the transcript directory.
+  it('does not ask for the index on connect when nothing ever asked for it', () => {
+    const sent: ClientMessage[] = [];
+    const s = new Store({ send: (m) => sent.push(m) });
+    s.setConnected(true);
+    expect(sent).toEqual([]);
   });
 });

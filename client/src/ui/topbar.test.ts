@@ -198,3 +198,34 @@ describe('TopBar: mute button', () => {
     cleanup();
   });
 });
+
+describe('TopBar: history button', () => {
+  const state = (): WorldState =>
+    ({ agents: [], notes: [], vaults: [], desks: [], cubicles: [], links: [], parseFailures: 0, map: { width: 51, height: 20, dividerX: 23 } });
+
+  // Rendered only when a caller owns a history panel to open, the same rule the mute button
+  // follows: a top bar built without one must not offer a control that goes nowhere.
+  it('shows nothing while onToggleHistory is not supplied', () => {
+    const root = document.createElement('div');
+    document.body.appendChild(root);
+    const store = new Store();
+    const bar = new TopBar(root, store, () => {});
+    store.apply({ type: 'snapshot', state: state() });
+    expect(root.querySelector('[data-history]')).toBeNull();
+    bar.destroy();
+    root.remove();
+  });
+
+  it('opens the history panel when the button is clicked', () => {
+    const root = document.createElement('div');
+    document.body.appendChild(root);
+    const store = new Store();
+    const onToggleHistory = vi.fn();
+    const bar = new TopBar(root, store, () => {}, undefined, { onToggleHistory });
+    store.apply({ type: 'snapshot', state: state() });
+    (root.querySelector('[data-history]') as HTMLButtonElement).dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    expect(onToggleHistory).toHaveBeenCalledTimes(1);
+    bar.destroy();
+    root.remove();
+  });
+});

@@ -1,4 +1,4 @@
-import type { Agent, Cubicle, Desk, Note, NoteLink, PermissionContext, TailLine, Vault, WorldState, WorldEvent } from './types.js';
+import type { Agent, Cubicle, Desk, Note, NoteLink, PermissionContext, SessionSummary, TailLine, Vault, WorldState, WorldEvent } from './types.js';
 
 export type ServerMessage =
   | { type: 'snapshot'; state: WorldState }
@@ -26,7 +26,16 @@ export type ServerMessage =
   // socket), never that the agent read it: nothing on either path reports delivery. It exists so
   // the client can keep the user's typed text until the send has actually got that far, and say
   // something useful when it has not.
-  | { type: 'agent:send:result'; agentId: string; ok: boolean; reason?: string };
+  | { type: 'agent:send:result'; agentId: string; ok: boolean; reason?: string }
+  // Answered only on the socket that asked. The index is up to a thousand summaries, and a client
+  // that never opens the history panel should never be sent it.
+  // `unreadable` counts transcripts the scan could not stat or read at all. It is deliberately not
+  // called parseFailures like the world snapshot's field: per-line parse failures are skipped by
+  // design in a transcript's head and tail, since a byte-sliced chunk always ends mid line.
+  | { type: 'history:sessions'; sessions: SessionSummary[]; unreadable: number }
+  // Sent once after the replay, so a reconnecting page knows which of the events it just received
+  // it has already dealt with. Without this a refresh shows a cleared backlog as unread again.
+  | { type: 'event:read'; ids: string[] };
 
 // The control messages carry the server run's control token; the read-only ones do not. Optional
 // in the type because the sender fills it in centrally (client/src/net/wsClient.ts) rather than at
@@ -37,7 +46,9 @@ export type ControlToken = { token?: string };
 /**
  * The exact set of client messages that must carry the control token. Four of them start, steer or
  * answer for an agent (launch, send, permission, openTerminal); agent:watch is the fifth, and is
- * gated because it writes server state that decides who gets interrupted.
+ * gated because it writes server state that decides who gets interrupted. session:open is the
+ * sixth, gated for the same reason as openTerminal: it runs a command on the user's machine, just
+ * against a session the world stopped tracking rather than a live one.
  *
  * This is the ONLY copy on purpose. The client used to keep its own mirror of the server's list,
  * and the two drifted the moment agent:watch was added: the server demanded a token, the client's
@@ -51,6 +62,8 @@ export const CONTROL_MESSAGE_TYPES: ReadonlySet<string> = new Set([
   'agent:permission',
   'agent:openTerminal',
   'agent:watch',
+  'event:read',
+  'session:open',
 ]);
 
 export type ClientMessage =
@@ -64,4 +77,15 @@ export type ClientMessage =
   | { type: 'client:presence'; focused: boolean; canNotify: boolean }
   // Token gated like the other four: it writes server state that changes who gets interrupted.
   // See CONTROL_MESSAGE_TYPES below, which is what both sides actually read.
-  | ({ type: 'agent:watch'; agentId: string; watch: boolean } & ControlToken);
+  | ({ type: 'agent:watch'; agentId: string; watch: boolean } & ControlToken)
+  // Not token gated: reading the list of sessions already on disk is a read, and the read-only half
+  // of this socket has never required the token.
+  | { type: 'history:sessions' }
+  // Token gated. Unlike client:presence, which is ephemeral and describes the client, this writes
+  // durable state to disk that changes what a later session is told it has already seen.
+  | ({ type: 'event:read'; id: string } & ControlToken)
+  // Token gated, and for the same reason agent:openTerminal is: it runs a command on the user's
+  // machine. Separate from that message rather than a widening of it, because that one resolves a
+  // live agent and this one deliberately does not, which is the whole point of reaching a session
+  // the world stopped tracking five minutes after it went quiet.
+  | ({ type: 'session:open'; sessionId: string; cwd: string } & ControlToken);
