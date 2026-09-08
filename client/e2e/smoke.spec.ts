@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
+import { collectSent } from './frames.js';
 
 // Phaser's JustDown() reads a per-key flag on the next animation frame. A Playwright
 // page.keyboard.press() sends keydown+keyup back to back with no gap, and in headless Chromium
@@ -71,24 +72,6 @@ test('note links walk you to the shelf and render the body', async ({ page }) =>
   await expect(page.locator('#panel .note-body')).toContainText('fixture body');
   await expect(page.locator('#panel .props')).toContainText('hub');
 });
-
-// Collects every outbound ClientMessage of the given type sent on the page's websocket. Attached
-// via page.on('websocket', ...) rather than reading wsClient state directly, so this asserts on
-// the actual bytes that left the browser, the same thing the real server would receive.
-function collectSent(page: Page, type: string): Record<string, unknown>[] {
-  const frames: Record<string, unknown>[] = [];
-  page.on('websocket', (ws) => {
-    ws.on('framesent', (frame) => {
-      try {
-        const msg = JSON.parse(String(frame.payload));
-        if (msg && msg.type === type) frames.push(msg);
-      } catch {
-        // not JSON (a ping frame, for example) - not a ClientMessage, ignore
-      }
-    });
-  });
-  return frames;
-}
 
 test('launch panel opens from the top bar and sends a well formed launch', async ({ page }) => {
   const sent = collectSent(page, 'agent:launch');
