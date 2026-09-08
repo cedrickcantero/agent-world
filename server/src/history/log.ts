@@ -44,8 +44,19 @@ function isMarker(value: Record<string, unknown>): boolean {
   return typeof value.read === 'string';
 }
 
+/**
+ * `at` is checked along with the other three because this function IS the validation boundary and
+ * everything downstream trusts what it lets through. compact() computes `now - e.at`, which is NaN
+ * for a non-numeric `at`, and NaN fails the retention comparison, so an event that had already been
+ * broadcast to every client with `at: undefined` was silently dropped at the next rewrite. Finite
+ * as well as numeric: NaN and Infinity are both typeof 'number' and both break the same comparison.
+ */
 function isEvent(value: Record<string, unknown>): boolean {
-  return typeof value.id === 'string' && typeof value.kind === 'string' && typeof value.agentId === 'string';
+  return typeof value.id === 'string'
+    && typeof value.kind === 'string'
+    && typeof value.agentId === 'string'
+    && typeof value.at === 'number'
+    && Number.isFinite(value.at);
 }
 
 /**

@@ -45,6 +45,18 @@ export interface Config {
 
 const num = (v: string | undefined, d: number) => (v && !Number.isNaN(Number(v)) ? Number(v) : d);
 
+/**
+ * The slowest the history index is allowed to be asked to scan.
+ *
+ * HISTORY_POLL_MS=0 is accepted by Number() like any other numeric string, and setInterval(fn, 0)
+ * fires continuously: a readdir per project directory and a stat per transcript, back to back, for
+ * as long as the server runs. SessionIndex.refresh() joins the scan already in flight rather than
+ * starting a second, so it degrades into one continuous scan instead of piling up, but a variable
+ * whose entire purpose is to keep this slow should not be able to ask for that. A second matches
+ * the agent poll, which is the fastest anything in here has ever needed to be.
+ */
+export const HISTORY_POLL_FLOOR_MS = 1000;
+
 /** Default Vite dev server port, matching client/playwright.config.ts and the dev script. */
 export const DEV_CLIENT_PORT = 5173;
 
@@ -100,7 +112,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     projectDirs: env.PROJECT_DIRS ? env.PROJECT_DIRS.split(':').map((p) => p.trim()).filter(Boolean) : [],
     port: num(env.PORT, 4310),
     pollMs: num(env.POLL_MS, 1000),
-    historyPollMs: num(env.HISTORY_POLL_MS, 60000),
+    historyPollMs: Math.max(HISTORY_POLL_FLOOR_MS, num(env.HISTORY_POLL_MS, 60000)),
     liveWindowMs: num(env.LIVE_WINDOW, 300000),
     idleAfterMs: num(env.IDLE_AFTER, 120000),
     subagentGraceMs: num(env.SUBAGENT_GRACE, 60000),

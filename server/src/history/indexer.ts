@@ -28,6 +28,10 @@ export class SessionIndex {
   private latest: SessionSummary[] = [];
   private unreadableCount = 0;
   private warnedCache = false;
+  private warnedWalk = false;
+  /** Set when readCache dropped a malformed entry, so the repaired cache is written back even if
+   *  this scan changed nothing else. See scan(). */
+  private cacheRepaired = false;
   /** The scan currently running, if any. See refresh() for why the guard lives in here. */
   private inFlight: Promise<SessionSummary[]> | null = null;
 
@@ -80,7 +84,33 @@ export class SessionIndex {
   }
 
   private async scan(): Promise<SessionSummary[]> {
-    this.cache = Object.keys(this.cache).length ? this.cache : await readCache(this.opts.cachePath);
+    if (!Object.keys(this.cache).length) {
+      // A malformed entry is dropped as it is read (see cache.ts). Remembering that it happened is
+      // what gets the repaired cache back onto disk: an entry for a transcript that has since been
+      // deleted would otherwise change nothing about this scan, so `changed` below would be false,
+      // the file would never be rewritten, and every future run would read and discard it again.
+      this.cache = await readCache(this.opts.cachePath, () => { this.cacheRepaired = true; });
+    }
+
+    // The directory walk happens BEFORE the counters are reset, so a walk that fails leaves the
+    // previous pass's numbers, cache and session list exactly as they were.
+    const walk = await this.transcripts();
+    if (!walk.complete) {
+      // A readdir that fails is NOT "there are no transcripts", and the two used to be
+      // indistinguishable: an empty result meant an empty `next`, `changed` was true because the
+      // entry count differed, and writeCache overwrote a perfectly good cache with {}. The session
+      // list went blank with unreadable: 0, saying nothing, and the next scan paid a full cold
+      // rebuild of every file. Keeping what we already have is the only honest answer to "I could
+      // not look". Warned once per run, the same posture as the unwritable cache below: a
+      // permission problem on CLAUDE_HOME is a permanent condition for the run, and one line about
+      // it is information while one line per minute is noise.
+      if (!this.warnedWalk) {
+        this.warnedWalk = true;
+        this.warn(`agent-world: could not read all of ${join(this.opts.claudeHome, 'projects')}, keeping the history index as it was`);
+      }
+      return this.latest;
+    }
+
     const next: IndexCache = {};
     const out: SessionSummary[] = [];
     this.unreadableCount = 0;
@@ -89,7 +119,7 @@ export class SessionIndex {
     // number of entries means `next` is entry for entry what is already on disk.
     let summarised = 0;
 
-    for (const path of await this.transcripts()) {
+    for (const path of walk.paths) {
       let facts;
       try {
         const s = await stat(path);
@@ -99,9 +129,12 @@ export class SessionIndex {
         continue;
       }
       const cached = this.cache[path];
+      // isFresh is a type predicate that re-validates the entry's shape, so what lands in `next`
+      // and in `out` here is a checked entry rather than an asserted one. It used to be `cached!`,
+      // and a null entry in the cache file therefore threw its way out of the whole scan.
       if (isFresh(cached, facts)) {
-        next[path] = cached!;
-        out.push(cached!.summary);
+        next[path] = cached;
+        out.push(cached.summary);
         continue;
       }
       try {
@@ -117,7 +150,7 @@ export class SessionIndex {
       }
     }
 
-    const changed = summarised > 0 || Object.keys(next).length !== Object.keys(this.cache).length;
+    const changed = summarised > 0 || this.cacheRepaired || Object.keys(next).length !== Object.keys(this.cache).length;
     this.cache = next;
     // Written only when the scan actually found something new. Unconditional writes cost a full
     // JSON.stringify and a whole-file write of every summary on every pass, forever, for a
@@ -131,6 +164,9 @@ export class SessionIndex {
     if (changed) {
       try {
         await writeCache(this.opts.cachePath, next);
+        // Only once the repair is actually on disk. A failed write leaves the flag set so the next
+        // scan tries again rather than leaving the malformed entry there until a restart.
+        this.cacheRepaired = false;
       } catch (e) {
         if (!this.warnedCache) {
           this.warnedCache = true;
@@ -144,25 +180,54 @@ export class SessionIndex {
     return this.latest;
   }
 
-  private async transcripts(): Promise<string[]> {
+  /**
+   * Every transcript under $CLAUDE_HOME/projects, and whether the walk actually got to look at all
+   * of it.
+   *
+   * `complete` is the whole reason this returns an object. An empty list has two utterly different
+   * meanings, "this machine has no history yet" and "I could not read the directory", and the
+   * caller has to be able to tell them apart before it decides to persist the result.
+   *
+   * Deliberately two levels deep and no deeper. `<sessionId>/subagents/*.jsonl` sits three levels
+   * down and must NOT be indexed: a subagent is not a session anyone can resume, and there are 997
+   * of those files against 110 real sessions on this machine, so a recursive walk would inflate the
+   * list roughly tenfold. There is a test for it in indexer.test.ts; do not turn this into a
+   * recursive walk without reading it.
+   */
+  private async transcripts(): Promise<{ paths: string[]; complete: boolean }> {
     const root = join(this.opts.claudeHome, 'projects');
-    let dirs: string[];
-    try {
-      dirs = await readdir(root);
-    } catch {
-      return [];
-    }
+    const top = await listDir(root);
+    if (!top.ok) return { paths: [], complete: false };
     const paths: string[] = [];
-    for (const dir of dirs) {
-      let files: string[];
-      try {
-        files = await readdir(join(root, dir));
-      } catch {
-        continue;
-      }
-      for (const f of files) if (f.endsWith('.jsonl')) paths.push(join(root, dir, f));
+    let complete = true;
+    for (const dir of top.entries) {
+      const inner = await listDir(join(root, dir));
+      // One project directory we cannot list is a hole in the result, not an empty result: say so
+      // rather than quietly dropping whatever it held from the cache we are about to write.
+      if (!inner.ok) { complete = false; continue; }
+      for (const f of inner.entries) if (f.endsWith('.jsonl')) paths.push(join(root, dir, f));
     }
-    return paths;
+    return { paths, complete };
+  }
+}
+
+/**
+ * One directory's entries, and whether the read is to be believed.
+ *
+ * `ok: false` means the read FAILED. A missing directory and a plain file where a directory was
+ * expected are deliberately not failures, and the distinction is not pedantic: `~/.claude/projects`
+ * simply does not exist on a machine that has never run Claude Code, and a stray `.DS_Store` sits
+ * alongside the project directories on any Mac that has opened the folder in Finder. Treating
+ * either as a failed walk would freeze the whole index for the run over something entirely normal.
+ * A permission error or an IO error is the case that means "there is more here than I was allowed
+ * to see", and that is the one the caller must not persist a cache from.
+ */
+async function listDir(path: string): Promise<{ entries: string[]; ok: boolean }> {
+  try {
+    return { entries: await readdir(path), ok: true };
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException)?.code;
+    return { entries: [], ok: code === 'ENOENT' || code === 'ENOTDIR' };
   }
 }
 

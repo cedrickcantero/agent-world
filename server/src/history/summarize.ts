@@ -28,12 +28,23 @@ export function summarize(
   tail: TranscriptFacts,
   file: FileFacts,
 ): SessionSummary {
-  // The head wins for when it started, where it ran and what it is called: those are properties of
-  // the session's opening, and the tail's `at` is deliberately the end of the file.
-  const startedAt = head.at ?? file.mtimeMs;
   // A 64KB tail can miss a complete final line on a transcript whose last record is enormous. The
   // file's mtime is correct to within its last write, which is close enough for a list.
-  const endedAt = tail.at ?? file.mtimeMs;
+  //
+  // Floored, because a stat's mtimeMs is FRACTIONAL on macOS (1787801917958.0017) while every
+  // timestamp a transcript states is a whole millisecond. Two real sessions on this machine ended
+  // up with a startedAt that was 0.0017ms after their endedAt purely from that, which is a start
+  // after the end for anything that shows both.
+  const mtime = Math.floor(file.mtimeMs);
+  const endedAt = tail.at ?? mtime;
+  // The head wins for when it started, where it ran and what it is called: those are properties of
+  // the session's opening, and the tail's `at` is deliberately the end of the file.
+  //
+  // Clamped to endedAt rather than trusted, for the same reason durationMs is clamped at zero just
+  // below: a fractional mtime, a clock change mid session, or a transcript whose head and tail
+  // disagree can all put the start after the end, and a panel showing both fields would show it.
+  // One clamp at the boundary beats every reader having to know.
+  const startedAt = Math.min(head.at ?? mtime, endedAt);
   // Everything except the two timestamps falls back to the tail when the head never said, because
   // a session states these facts all through its file and which 64KB happens to contain them is an
   // accident of how the transcript was written. Measured over 110 real transcripts, the fallback is

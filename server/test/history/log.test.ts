@@ -46,6 +46,21 @@ describe('foldLog', () => {
     expect(state.read.size).toBe(0);
   });
 
+  // isEvent is the validation boundary and everything downstream trusts it. compact() computes
+  // now - e.at, which is NaN when `at` is not a number, and NaN fails the retention comparison: an
+  // event with a missing or non-numeric `at` was accepted here, broadcast to every client, and then
+  // silently dropped at the next rewrite. (isEvent also rejects a non-finite number, which no line
+  // can actually carry since JSON.stringify turns Infinity and NaN into null: that is belt and
+  // braces for a caller that folds objects it did not parse from the file.)
+  it.each([
+    ['no at at all', { id: 'a', kind: 'turn:ended', agentId: 'a1' }],
+    ['a string at', { id: 'a', kind: 'turn:ended', agentId: 'a1', at: '2026-09-02T01:33:00.000Z' }],
+    ['a null at', { id: 'a', kind: 'turn:ended', agentId: 'a1', at: null }],
+  ])('skips an event line with %s', (_label, bad) => {
+    const state = foldLog(lines(bad, event({ id: 'good' })));
+    expect(state.events.map((e) => e.id)).toEqual(['good']);
+  });
+
   // A duplicate event id reaching the log at all would be a bug upstream, but the fold must not
   // double it: the client dedupes by id too and a doubled list would disagree with its own count.
   it('keeps only the first event for an id', () => {

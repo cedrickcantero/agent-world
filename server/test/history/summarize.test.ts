@@ -93,6 +93,32 @@ describe('summarize', () => {
     expect(s.durationMs).toBe(0);
   });
 
+  // macOS reports a FRACTIONAL mtimeMs (measured: 1787801917958.0017), while every timestamp a
+  // transcript states is a whole millisecond. Two real sessions on this machine came out with a
+  // startedAt 0.0017ms after their endedAt purely from that.
+  it('floors a fractional mtime rather than passing it through', () => {
+    const s = summarize('s1', {}, {}, { mtimeMs: 1787801917958.0017, size: 10 });
+    expect(s.startedAt).toBe(1787801917958);
+    expect(s.endedAt).toBe(1787801917958);
+    expect(Number.isInteger(s.startedAt)).toBe(true);
+  });
+
+  // The exact shape of the two real sessions: nothing in the head states a time, so startedAt falls
+  // back to the fractional mtime, while endedAt comes from a whole-millisecond timestamp just
+  // before it. durationMs already clamped, so only a panel showing both fields would have shown it.
+  it('never reports a start after the end', () => {
+    const s = summarize('s1', {}, { at: 1787801917854 }, { mtimeMs: 1787801917958.0017, size: 10 });
+    expect(s.endedAt).toBe(1787801917854);
+    expect(s.startedAt).toBe(1787801917854);
+    expect(s.startedAt).toBeLessThanOrEqual(s.endedAt);
+  });
+
+  it('clamps a head timestamp that runs past the tail', () => {
+    const s = summarize('s1', head({ at: T0 + 90_000 }), tail({ at: T0 + 1000 }), file);
+    expect(s.startedAt).toBe(T0 + 1000);
+    expect(s.durationMs).toBe(0);
+  });
+
   it('falls back to an empty cwd and project when neither end carries one', () => {
     const s = summarize('s1', {}, {}, file);
     expect(s.cwd).toBe('');

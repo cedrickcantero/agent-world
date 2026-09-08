@@ -211,11 +211,56 @@ describe('EventLog', () => {
     ]);
 
     expect(warnings).toEqual([]);
-    for (const line of await linesOf(path)) expect(() => JSON.parse(line)).not.toThrow();
+    const written = await linesOf(path);
+    for (const line of written) expect(() => JSON.parse(line)).not.toThrow();
     const second = new EventLog(path, { now: () => T0 });
     await second.load();
     const ids = second.events().map((e) => e.id);
     expect(ids.slice(-3)).toEqual(['x1', 'x2', 'x3']);
+
+    // Asserting the ids merely APPEAR passed happily while the file held them twice: append()
+    // pushes into state.events synchronously and only then queues its write, so the rewrite the
+    // first append triggered wrote all three events and the other two then appended themselves
+    // again (measured: 5,002 lines holding 5,000 unique ids). foldLog dedupes, so it was waste
+    // rather than corruption, and it is the file that has to be checked to see it at all.
+    const eventIds = written.map((l) => JSON.parse(l)).filter((v) => typeof v.id === 'string').map((v) => v.id);
+    expect(new Set(eventIds).size).toBe(eventIds.length);
+  });
+
+  // The replay used to copy the whole event array to keep the newest fifty of it, and the read
+  // state sent beside it was the ENTIRE read set in one frame on every connect and reconnect. The
+  // events side was capped and the read side was not, which is the asymmetry these two close.
+  describe('bounded accessors', () => {
+    it('returns the newest n events, oldest first', async () => {
+      const { log } = await seeded(series(10));
+      expect(log.recent(3).map((e) => e.id)).toEqual(['e7', 'e8', 'e9']);
+    });
+
+    it('returns everything when it holds fewer than n', async () => {
+      const { log } = await seeded(series(2));
+      expect(log.recent(50).map((e) => e.id)).toEqual(['e0', 'e1']);
+    });
+
+    it('returns nothing for a non-positive n, and copies rather than exposing its own array', async () => {
+      const { log } = await seeded(series(3));
+      expect(log.recent(0)).toEqual([]);
+      log.recent(3).push(event({ id: 'intruder' }));
+      expect(log.events().map((e) => e.id)).toEqual(['e0', 'e1', 'e2']);
+    });
+
+    it('names only the read ids among the ones it was asked about', async () => {
+      const { log } = await seeded(series(4), ['e0', 'e2', 'e3']);
+      expect(log.readAmong(['e2', 'e1', 'e3'])).toEqual(['e2', 'e3']);
+    });
+
+    // The client learns the read state of every event it actually receives, and nothing else: an
+    // id for an event it was never sent only ever grew a set nothing reads from.
+    it('says nothing about read ids outside the slice being replayed', async () => {
+      const { log } = await seeded(series(200), series(200).map((e) => e.id));
+      const replayed = log.recent(50);
+      expect(log.readAmong(replayed.map((e) => e.id))).toHaveLength(50);
+      expect(log.readIds()).toHaveLength(200);
+    });
   });
 
   // History is a convenience, never a precondition. An unwritable log costs persistence, not the

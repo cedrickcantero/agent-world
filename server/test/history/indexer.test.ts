@@ -1,9 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import { join } from 'node:path';
-import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import * as L from '../fixtures/lines.js';
-import { makeClaudeHome, writeSession, appendSession } from '../fixtures/claudeHome.js';
+import { makeClaudeHome, writeSession, appendSession, writeSubagent } from '../fixtures/claudeHome.js';
 import { SessionIndex } from '../../src/history/indexer.js';
 
 const CWD = '/Users/me/Workspace/warehouse-tools';
@@ -250,6 +250,105 @@ describe('SessionIndex', () => {
     await index.refresh();
     const written = JSON.parse(await readFile(cachePath, 'utf8')) as Record<string, unknown>;
     expect(Object.keys(written)).toHaveLength(2);
+  });
+
+  // 997 nested subagent transcripts against 110 real sessions on this machine: a walk that
+  // recursed would inflate the list roughly tenfold with things nobody can resume. The two-level
+  // walk in transcripts() is deliberate, and this is the test that fails if it ever becomes
+  // recursive.
+  it('does not index a nested subagent transcript', async () => {
+    const home = await makeClaudeHome();
+    await writeSession(home, CWD, 's1', [L.userPrompt], T0);
+    await writeSubagent(home, CWD, 's1', 'sub1', [L.userPrompt], undefined, T0);
+    await writeSubagent(home, CWD, 's1', 'sub2', [L.userPrompt], undefined, T0);
+    const index = await indexIn(home);
+    expect((await index.refresh()).map((s) => s.sessionId)).toEqual(['s1']);
+    expect(index.unreadable).toBe(0);
+  });
+
+  // A cache file with one malformed entry used to be terminal, and silently so. isFresh guarded
+  // `!== undefined` and then read entry.mtimeMs, so a null entry threw; the throw escaped scan(),
+  // refresh() rejected, index.ts logged it, and because the poisoned cache had already been
+  // latched in memory the repaired one was never written. Every scan of every later run failed
+  // identically and sessions() stayed empty for ever.
+  it.each([
+    ['a null entry', null],
+    ['a null summary', { mtimeMs: 1, size: 2, summary: null }],
+    ['an entry with no mtimeMs', { size: 2, summary: { sessionId: 's1', cwd: '/w/x', project: 'x', startedAt: 1, endedAt: 2, durationMs: 1, bytes: 3 } }],
+  ])('rebuilds from %s in the cache, and stays rebuilt on the next scan', async (_label, poison) => {
+    const home = await makeClaudeHome();
+    const path = await writeSession(home, CWD, 's1', [L.userPrompt], T0);
+    const dir = await mkdtemp(join(tmpdir(), 'aw-index-'));
+    const cachePath = join(dir, 'index.json');
+    await writeFile(cachePath, JSON.stringify({ [path]: poison }), 'utf8');
+
+    const index = new SessionIndex({ claudeHome: home, cachePath });
+    expect((await index.refresh()).map((s) => s.sessionId)).toEqual(['s1']);
+    // The second scan is the half that used to be impossible: the poison is gone from memory AND
+    // from the file, so a fresh process reading the same cache is sound too.
+    expect((await index.refresh()).map((s) => s.sessionId)).toEqual(['s1']);
+    expect(JSON.parse(await readFile(cachePath, 'utf8'))).toEqual({ [path]: expect.objectContaining({ summary: expect.objectContaining({ sessionId: 's1' }) }) });
+    expect((await new SessionIndex({ claudeHome: home, cachePath }).refresh()).map((s) => s.sessionId)).toEqual(['s1']);
+  });
+
+  // The malformed entry names a transcript that no longer exists, so nothing else about this scan
+  // changes and the write-only-when-changed rule would leave the bad file on disk for ever.
+  it('writes the repaired cache back even when the scan changes nothing else', async () => {
+    const home = await makeClaudeHome();
+    const dir = await mkdtemp(join(tmpdir(), 'aw-index-'));
+    const cachePath = join(dir, 'index.json');
+    await writeFile(cachePath, JSON.stringify({ '/gone/s9.jsonl': null }), 'utf8');
+    const index = new SessionIndex({ claudeHome: home, cachePath });
+    expect(await index.refresh()).toEqual([]);
+    expect(JSON.parse(await readFile(cachePath, 'utf8'))).toEqual({});
+  });
+
+  // "I could not read the directory" is not "there are no transcripts", and the two used to be the
+  // same empty array: the cache was overwritten with {}, the list went blank with unreadable: 0,
+  // and the next scan paid a full cold rebuild.
+  it('keeps the previous scan and its cache when a directory walk fails', async () => {
+    const home = await makeClaudeHome();
+    await writeSession(home, CWD, 's1', [L.userPrompt], T0);
+    const dir = await mkdtemp(join(tmpdir(), 'aw-index-'));
+    const cachePath = join(dir, 'index.json');
+    const warnings: string[] = [];
+    const index = new SessionIndex({ claudeHome: home, cachePath }, (l) => warnings.push(l));
+    await index.refresh();
+    const before = await readFile(cachePath, 'utf8');
+
+    // A symlink pointing at itself: readdir on it fails with ELOOP whoever is running the suite,
+    // unlike a chmod, which root would walk straight through.
+    await symlink('loop', join(home, 'projects', 'loop'));
+    expect((await index.refresh()).map((s) => s.sessionId)).toEqual(['s1']);
+    expect(index.sessions().map((s) => s.sessionId)).toEqual(['s1']);
+    expect(await readFile(cachePath, 'utf8')).toBe(before);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatch(/could not read all of/);
+
+    // And it picks straight back up once the failure goes away, without a restart.
+    await rm(join(home, 'projects', 'loop'));
+    await writeSession(home, CWD, 's2', [L.userPrompt], T0 + 1000);
+    expect((await index.refresh()).map((s) => s.sessionId).sort()).toEqual(['s1', 's2']);
+  });
+
+  // The everyday contents of ~/.claude/projects on a Mac. Neither is a directory, and treating
+  // either as a failed walk would freeze the index for the whole run over a Finder artefact.
+  it('ignores a stray file among the project directories', async () => {
+    const home = await makeClaudeHome();
+    await writeSession(home, CWD, 's1', [L.userPrompt], T0);
+    await writeFile(join(home, 'projects', '.DS_Store'), 'junk');
+    const index = await indexIn(home);
+    expect((await index.refresh()).map((s) => s.sessionId)).toEqual(['s1']);
+    expect(index.unreadable).toBe(0);
+  });
+
+  // A project directory removed between the two readdirs is a race, not a failure: freezing the
+  // index for the run because a directory was deleted would be worse than the deletion.
+  it('reports an empty list when there is no projects directory at all', async () => {
+    const home = await makeClaudeHome();
+    await rm(join(home, 'projects'), { recursive: true });
+    const index = await indexIn(home);
+    expect(await index.refresh()).toEqual([]);
   });
 
   it('serves the last refresh from sessions() without touching the disk again', async () => {

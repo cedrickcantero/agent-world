@@ -526,6 +526,32 @@ describe('startServer event log', () => {
     ws.close();
   });
 
+  // Both halves of the connect frame are bounded now. The replay was always capped at fifty, but
+  // the read state beside it was the whole read set: the log holds thirty days of events plus a
+  // compaction cycle's headroom, so on a heavy month that was plausibly tens of thousands of ids in
+  // one frame, on every connect and every reconnect. The client can only use the read state of
+  // events it was actually sent, and that is exactly what it still gets.
+  it('caps the replay and reports read state only for the events it replayed', async () => {
+    const { port, log } = await bootWithLog();
+    for (let i = 0; i < 60; i++) await log.append(worldEvent({ id: `e${i}` }));
+    // One read inside the replayed window and one well outside it.
+    await log.markRead('e0');
+    await log.markRead('e59');
+
+    const { ws, nextMessage } = await open(port);
+    const replayed: string[] = [];
+    for (let i = 0; i < 50; i++) {
+      const msg = await nextMessage();
+      expect(msg.type).toBe('event');
+      replayed.push(msg.event.id);
+    }
+    expect(replayed[0]).toBe('e10');
+    expect(replayed[49]).toBe('e59');
+    // e0 was read but never replayed, so naming it would tell the page nothing it could use.
+    expect(await nextMessage()).toEqual({ type: 'event:read', ids: ['e59'] });
+    ws.close();
+  });
+
   // The defect this plan closes: read state used to live only in the page, so a refresh showed a
   // backlog you had already cleared as unread again.
   it('records a read over the socket so the next connection sees it', async () => {

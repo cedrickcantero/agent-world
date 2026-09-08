@@ -2,7 +2,7 @@ import { describe, it, expect, afterEach } from 'vitest';
 import { mkdtemp, mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir, homedir } from 'node:os';
 import { join } from 'node:path';
-import { loadConfig, type Config } from '../src/config.js';
+import { HISTORY_POLL_FLOOR_MS, loadConfig, type Config } from '../src/config.js';
 
 // The mode is one explicit decision, defaulting to development, because this is a local tool the
 // user starts by hand and the Vite dev server is how they run it. It used to be inferred from
@@ -90,6 +90,19 @@ describe('loadConfig HISTORY_POLL_MS', () => {
 
   it('falls back to the default for a non-numeric value', () => {
     expect(loadConfig({ HISTORY_POLL_MS: 'hourly' } as NodeJS.ProcessEnv).historyPollMs).toBe(60000);
+  });
+
+  // '0' is a perfectly good number, so it used to be taken at face value, and setInterval(fn, 0)
+  // fires continuously: a readdir per project directory and a stat per transcript back to back for
+  // as long as the server runs. The in-flight guard in refresh() means it degrades into one endless
+  // scan rather than piling up, but a variable whose whole purpose is to keep this slow should not
+  // be able to ask for that at all.
+  it.each([['0'], ['1'], ['-5']])('floors an interval of %s at the poll floor', (value) => {
+    expect(loadConfig({ HISTORY_POLL_MS: value } as NodeJS.ProcessEnv).historyPollMs).toBe(HISTORY_POLL_FLOOR_MS);
+  });
+
+  it('leaves a value above the floor alone', () => {
+    expect(loadConfig({ HISTORY_POLL_MS: '2000' } as NodeJS.ProcessEnv).historyPollMs).toBe(2000);
   });
 });
 

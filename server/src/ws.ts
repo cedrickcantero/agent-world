@@ -194,13 +194,20 @@ export async function startServer(cfg: Config, store: WorldStore, vault: VaultTr
     // Rebuild this page's attention queue after a refresh or a reconnect. Oldest first, because
     // the client's EventStore unshifts, so replaying in order leaves it newest-first as usual.
     //
-    // Bounded, and backed by the log rather than an in-process array, so the backlog survives a
-    // server restart too. Followed by one event:read carrying every id the log has ever seen
-    // marked read, so a reconnecting page knows which of the events it just received it has
-    // already dealt with, instead of showing a cleared backlog as unread again.
-    const recentEvents = eventLog.events().slice(-REPLAY_MAX);
+    // Bounded on BOTH halves, and backed by the log rather than an in-process array, so the backlog
+    // survives a server restart too. Followed by one event:read naming which of the events just
+    // sent are already read, so a reconnecting page knows what it has already dealt with instead of
+    // showing a cleared backlog as unread again.
+    //
+    // Both bounds go through the log's own accessors rather than through events() and readIds().
+    // The replay used to copy the entire event array to keep fifty of it, and the read frame used
+    // to carry the whole read set: the log holds thirty days of events plus up to a compaction
+    // cycle's headroom, so that frame was plausibly tens of thousands of ids on a heavy month, sent
+    // on every connect and every reconnect. Ids for events the client was never sent told it
+    // nothing it could use.
+    const recentEvents = eventLog.recent(REPLAY_MAX);
     for (const event of recentEvents) send(socket, { type: 'event', event });
-    send(socket, { type: 'event:read', ids: eventLog.readIds() });
+    send(socket, { type: 'event:read', ids: eventLog.readAmong(recentEvents.map((e) => e.id)) });
     socket.on('message', async (data) => {
       try {
         let parsed: unknown;

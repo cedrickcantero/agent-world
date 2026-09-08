@@ -19,6 +19,22 @@ export class EventLog {
   private state: LogState = { events: [], read: new Set() };
   private lines = 0;
   private warned = false;
+  /**
+   * Ids of events whose append is queued but has not written its line yet.
+   *
+   * append() pushes into state.events synchronously and only then queues the write, so a rewrite
+   * triggered by an EARLIER queued write already sees, and writes, events whose own append job has
+   * not run. Measured: three unawaited appends against a 10,000 line log produced 5,002 lines
+   * holding 5,000 unique ids, because the first append's rewrite wrote all three and the other two
+   * then appended themselves again. foldLog dedupes so this was waste rather than corruption, and
+   * this set is the cheap way to stop paying for it without touching the queue's structure or
+   * append()'s synchronous visibility: writeLines() forgets every id it has just written, and a
+   * queued append that finds itself already forgotten has nothing left to do.
+   *
+   * Events only. Pairing read markers into the same set would let an append and a markRead for the
+   * same id cancel each other out, which would lose a read marker to save a duplicated line.
+   */
+  private pending = new Set<string>();
   // The tail of the write queue. Every touch of the file goes through serialise() below, so no two
   // of them can ever be in flight at once. See that method for what happened without it.
   private tail: Promise<unknown> = Promise.resolve();
@@ -33,6 +49,41 @@ export class EventLog {
   events(): WorldEvent[] { return [...this.state.events]; }
   readIds(): string[] { return [...this.state.read]; }
   isRead(id: string): boolean { return this.state.read.has(id); }
+
+  /**
+   * The newest `n` events, oldest first, without copying the rest.
+   *
+   * Exists because every caller of events() so far wanted a bounded tail of it and paid for the
+   * whole array to get one: ws.ts replayed `events().slice(-50)` on every connect and reconnect,
+   * copying up to thirty days of events plus a compaction cycle's worth (5,000 lines of headroom)
+   * to keep fifty of them. Oldest first is the order the client's EventStore unshifts into, and the
+   * order the file itself holds.
+   */
+  recent(n: number): WorldEvent[] {
+    if (n <= 0) return [];
+    const events = this.state.events;
+    return events.length <= n ? [...events] : events.slice(events.length - n);
+  }
+
+  /**
+   * Which of `ids` this log has marked read.
+   *
+   * The bounded half of the pair above, and the reason it exists is an asymmetry that was measured
+   * rather than reasoned about: the replay was capped at fifty events while the read state sent
+   * beside it was the WHOLE read set, in one frame, on every connect. In-memory read state is
+   * pruned only by a rewrite, roughly once per five thousand writes, so on a heavy month that frame
+   * was plausibly tens of thousands of ids.
+   *
+   * The client's semantics are unchanged: it learns the read state of every event it actually
+   * receives, which is all it can use. EventStore.markRead adds an id to a set whether or not it
+   * holds a matching event, so the ids for events that were never sent only ever grew a set nothing
+   * read from.
+   */
+  readAmong(ids: Iterable<string>): string[] {
+    const out: string[] = [];
+    for (const id of ids) if (this.state.read.has(id)) out.push(id);
+    return out;
+  }
 
   /** Reads the log, or starts empty. A missing file is the ordinary first run, not an error. */
   async load(): Promise<void> {
@@ -87,7 +138,8 @@ export class EventLog {
   async append(event: WorldEvent): Promise<void> {
     if (this.state.events.some((e) => e.id === event.id)) return;
     this.state.events.push(event);
-    await this.write(event);
+    this.pending.add(event.id);
+    await this.write(event, event.id);
   }
 
   async markRead(id: string): Promise<void> {
@@ -119,8 +171,12 @@ export class EventLog {
     return run;
   }
 
-  private async write(line: unknown): Promise<void> {
+  private async write(line: unknown, eventId?: string): Promise<void> {
     return this.serialise(async () => {
+      // A rewrite that ran while this append sat in the queue has already written this event (see
+      // the `pending` field). Appending it a second time costs a line the next fold would only
+      // throw away.
+      if (eventId !== undefined && !this.pending.delete(eventId)) return;
       try {
         await mkdir(dirname(this.path), { recursive: true });
         await appendFile(this.path, `${JSON.stringify(line)}\n`, 'utf8');
@@ -189,5 +245,9 @@ export class EventLog {
       throw e;
     }
     this.lines = body.length;
+    // Everything just written is on disk, so any append still queued for one of these events would
+    // only duplicate a line. Done here rather than in rewrite() because load()'s torn-line repair
+    // writes through this method too, and the same reasoning holds for it.
+    for (const e of events) this.pending.delete(e.id);
   }
 }
