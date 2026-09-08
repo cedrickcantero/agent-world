@@ -90,6 +90,19 @@ interface DeskSeats { key: string; seats: (string | null)[] }
 export class Layout {
   private groups: Group[] = [];
   private deskSeats: DeskSeats[] = [];
+  // Cache for the note-path lookup resolveActivity uses (see noteIndex below). Same shape as
+  // WorldStore.graphCache in world.ts -- build once, keep it until the thing it is derived from
+  // changes, rebuild once then -- because assign() runs on every agent:upsert, which world.ts's
+  // own comment states fires roughly once per second per live agent, not only when a note or
+  // vault actually changes. Rebuilding noteIdByPath on every call means one pathKey call per note,
+  // which shells out to realpathSync (see paths.ts); a few hundred notes and a handful of live
+  // agents turns into hundreds of blocking realpathSync calls a second, worse still on a vault
+  // synced through iCloud or Dropbox, for no reason at all on the common agent-only tick.
+  // WorldStore invalidates graphCache off the note events VaultTracker emits, because it hears
+  // them directly. Layout never sees an event, only whatever notes/vaults an assign() call hands
+  // it, so it invalidates by comparing a cheap signature of this call's notes/vaults (ids and raw
+  // paths, no filesystem access) against the one the cached map was last built from.
+  private noteIndexCache: { signature: string; noteIdByPath: Map<string, string> } | null = null;
 
   assign(agents: Agent[], notes: Note[], vaults: Vault[], projects: ProjectInput[] = []): LayoutResult {
     // Desks are scenery for every discovered project, one to a cubicle, laid out first on the
@@ -135,19 +148,47 @@ export class Layout {
     // Unmatched-project groups are laid out after the cubicle block, so today's behavior (no
     // configured roots, no desks) is exactly the old floor starting at FLOOR_Y.
     const groupsBaseY = sortedProjects.length ? cubicleBottom + 2 : FLOOR_Y;
-    // Built once per assign: a hundred notes against a dozen agents is a hundred realpath calls
-    // either way, but rebuilding it per agent would multiply them by the agent count.
+    // Built once per assign call, and reused across calls when the notes/vaults have not changed
+    // (see noteIndex and noteIndexCache above): a hundred notes against a dozen agents is a
+    // hundred realpath calls either way the first time, but rebuilding it on every assign, agent
+    // upserts included, would repeat that hundred every second regardless of whether anything
+    // this map depends on ever moved.
+    const noteIdByPath = this.noteIndex(notes, vaults);
+    const outAgents = this.assignAgents(agents, deskPosByPath, groupsBaseY, noteIdByPath);
+    const floorH = this.floorHeight(groupsBaseY);
+    const { notes: outNotes, height: libH } = this.assignNotes(notes, vaults, libX);
+    const height = Math.max(MIN_H, floorH + 2, libH + 2);
+    return { agents: outAgents, notes: outNotes, desks, cubicles, map: { width: mapW, height, dividerX } };
+  }
+
+  /**
+   * The note-path lookup resolveActivity keys on, rebuilt only when the notes or vaults it is
+   * derived from have actually changed since the last call.
+   *
+   * The signature below is deliberately cheap: it touches only ids and the raw strings already
+   * sitting on each Note/Vault, never the filesystem. That is what makes it safe to compute on
+   * every assign() call, including the agent-only ones this cache exists to short-circuit --
+   * comparing it against noteIndexCache costs nothing next to the realpathSync a cache miss pays
+   * for. A signature match does not guarantee the notes/vaults are the *same* objects, only that
+   * every id, vaultId, relPath and vault path is identical to what built the cached map, which is
+   * exactly the input resolveActivity's lookup can ever depend on.
+   */
+  private noteIndex(notes: Note[], vaults: Vault[]): Map<string, string> {
+    // JSON.stringify over fixed-shape tuples, not a manual join: an id or a filesystem path is
+    // free-form text that could contain any character a hand-picked separator might also use,
+    // which would let two different note/vault sets serialize to the same string and falsely hit
+    // the cache. JSON's own string escaping and array boundaries make the encoding unambiguous
+    // without this file having to reason about which characters a path can and cannot contain.
+    const signature = JSON.stringify([vaults.map((v) => [v.id, v.path]), notes.map((n) => [n.id, n.vaultId, n.relPath])]);
+    if (this.noteIndexCache && this.noteIndexCache.signature === signature) return this.noteIndexCache.noteIdByPath;
     const vaultPathById = new Map(vaults.map((v) => [v.id, v.path]));
     const noteIdByPath = new Map<string, string>();
     for (const n of notes) {
       const root = vaultPathById.get(n.vaultId);
       if (root) noteIdByPath.set(pathKey(join(root, n.relPath)), n.id);
     }
-    const outAgents = this.assignAgents(agents, deskPosByPath, groupsBaseY, noteIdByPath);
-    const floorH = this.floorHeight(groupsBaseY);
-    const { notes: outNotes, height: libH } = this.assignNotes(notes, vaults, libX);
-    const height = Math.max(MIN_H, floorH + 2, libH + 2);
-    return { agents: outAgents, notes: outNotes, desks, cubicles, map: { width: mapW, height, dividerX } };
+    this.noteIndexCache = { signature, noteIdByPath };
+    return noteIdByPath;
   }
 
   private group(project: string): Group {
