@@ -357,8 +357,12 @@ and a session's `cwd` is resolved the same way before it is matched, because a p
 physical working directory. Matching ignores a trailing separator, and ignores case on macOS and
 Windows, whose filesystems do; on Linux case is significant, as it is there.
 
-The scan happens once, at server startup. A project directory created after the server is already
-running does not get a desk until the server is restarted.
+The scan happens at server startup, and again every time a directory appears or disappears directly
+inside a configured root: a project created there gets a desk and a cubicle without a restart, and
+one that disappears loses both. `PROJECT_DIRS` names the workspace roots, not the projects inside
+them, so this covers the ordinary case without any configuration change: adding a project to a root
+you have already configured is exactly the kind of change the watcher picks up on its own, and the
+variable never has to be touched again as a workspace grows.
 
 Project paths always come from `PROJECT_DIRS` itself, read directly off the filesystem, or from a
 live session's own `cwd` exactly as the session registry states it. They are never guessed from
