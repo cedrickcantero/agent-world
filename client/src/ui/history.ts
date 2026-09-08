@@ -15,6 +15,11 @@ type Tab = 'sessions' | 'events' | 'stats';
 const CHART_W = 300;
 const DAYS_H = 60;
 const PROJECT_ROW_H = 16;
+// Rounds an SVG coordinate to 2 decimal places, so the markup does not carry floating point noise
+// like 133.33333333333334 for every bar and label. Shared by bar() and label() rather than each
+// keeping its own copy: two copies of the same one-liner is the kind of drift that shows up as a
+// bug only once someone changes one and not the other.
+const round2 = (v: number) => Math.round(v * 100) / 100;
 
 /**
  * The history panel: what has already happened, as opposed to the roster, which is what is
@@ -64,7 +69,6 @@ export class HistoryPanel {
   ) {}
 
   get open(): boolean { return this.el !== null; }
-  get filter(): HTMLInputElement | null { return this.input; }
 
   toggle(): void {
     if (this.el) { this.close(); return; }
@@ -133,6 +137,12 @@ export class HistoryPanel {
     });
     this.el.addEventListener('click', (ev) => this.onClick(ev));
     this.render();
+    // Focused on open for the same reason the roster focuses its own filter on '/': so you can
+    // start typing straight away instead of having to click into the box first. The panel always
+    // opens on the Sessions tab (close() resets `tab`, and there is no other way in), which is the
+    // only tab this input means anything on, so the check below is a guard against a future entry
+    // point rather than a condition that can be false today.
+    if (this.tab === 'sessions') this.input.focus();
   }
 
   private onClick(ev: Event): void {
@@ -235,13 +245,16 @@ export class HistoryPanel {
   private statsBody(): string {
     const sessions = this.store.sessions;
     if (sessions.length === 0) return '<div class="history-empty">No sessions yet</div>';
-    const days = perDay(sessions, this.now());
-    const projects = perProject(sessions);
+    const days = this.daysChart(perDay(sessions, this.now()));
+    const projects = this.projectsChart(perProject(sessions));
+    // Each heading only appears over a chart that actually drew something. daysChart comes back
+    // empty whenever every indexed session ended more than 30 days ago (perDay's whole window is
+    // zero), which is a real case, not a bug: a heading over nothing reads as a broken panel. If
+    // both come back empty, a bare pair of headings would double that; say so in words instead.
+    if (!days && !projects) return '<div class="history-empty">Nothing to chart in the last 30 days</div>';
     return `
-      <div class="history-chart-title">sessions per day</div>
-      ${this.daysChart(days)}
-      <div class="history-chart-title">by project</div>
-      ${this.projectsChart(projects)}`;
+      ${days ? `<div class="history-chart-title">sessions per day</div>${days}` : ''}
+      ${projects ? `<div class="history-chart-title">by project</div>${projects}` : ''}`;
   }
 
   /** A column per day, oldest left. Bars are a fraction of the busiest day rather than of an absolute
@@ -294,8 +307,7 @@ export class HistoryPanel {
   /** One bar, with its label as a <title> child so the browser's own tooltip names it on hover and
    *  a screen reader reads it, with no tooltip machinery of ours in between. */
   private bar(x: number, y: number, w: number, h: number, label: string): string {
-    const n = (v: number) => Math.round(v * 100) / 100;
-    return `<rect x="${n(x)}" y="${n(y)}" width="${n(w)}" height="${n(h)}"><title>${esc(label)}</title></rect>`;
+    return `<rect x="${round2(x)}" y="${round2(y)}" width="${round2(w)}" height="${round2(h)}"><title>${esc(label)}</title></rect>`;
   }
 
   /** A project's name, drawn over its own bar rather than measured and given a solid backing rect.
@@ -304,7 +316,6 @@ export class HistoryPanel {
    *  the fill (`paint-order: stroke fill`), acts as a halo that reads against either one without
    *  this file knowing where the bar ends. */
   private label(x: number, y: number, text: string): string {
-    const n = (v: number) => Math.round(v * 100) / 100;
-    return `<text x="${n(x)}" y="${n(y)}" class="history-chart-label" dominant-baseline="central">${esc(text)}</text>`;
+    return `<text x="${round2(x)}" y="${round2(y)}" class="history-chart-label" dominant-baseline="central">${esc(text)}</text>`;
   }
 }

@@ -118,6 +118,18 @@ describe('HistoryPanel sessions tab', () => {
     expect(onOpenSession).toHaveBeenCalledWith('sess-9', '/w/demo');
   });
 
+  // The click handler reads data-session-id and data-cwd off the row via closest('.history-row.session'),
+  // not off ev.target directly, because a click almost always lands on one of the spans inside the
+  // row rather than the row element itself.
+  it('reopens the right session when the click lands on a child span, not the row itself', () => {
+    const { root, onOpenSession, panel } = harness([summary({ sessionId: 'sess-9', cwd: '/w/demo', title: 'the big refactor' })]);
+    panel.toggle();
+    const nameSpan = root.querySelector('.history-row.session .name') as HTMLElement;
+    expect(nameSpan.textContent).toContain('the big refactor');
+    nameSpan.click();
+    expect(onOpenSession).toHaveBeenCalledWith('sess-9', '/w/demo');
+  });
+
   // The index is read off disk when it is asked for, not pushed, so a panel that never asked would
   // show whatever the last open happened to leave behind.
   it('asks the server for a fresh index every time it opens', () => {
@@ -267,9 +279,33 @@ describe('HistoryPanel stats tab', () => {
     expect(text?.querySelector('b')).toBeNull();
     expect(text?.textContent).toBe('<b>hax</b>');
   });
+
+  // perDay's window is the last 30 days; a session that ended further back than that leaves every
+  // bar in the days chart at zero, and daysChart already refuses to draw a chart claiming to say
+  // something it does not. The heading above it must go quiet along with it, or a title with no
+  // chart under it reads as a broken panel. The projects chart is unaffected: perProject counts
+  // every indexed session regardless of when it ran.
+  it('omits the sessions-per-day heading, but keeps the projects chart, when every session is over 30 days old', () => {
+    const { root, panel } = harness([summary({ sessionId: 'old', project: 'demo', startedAt: NOW - 40 * DAY, endedAt: NOW - 40 * DAY + 1000 })]);
+    panel.toggle();
+    tab(root, 'stats');
+    expect(root.textContent).not.toContain('sessions per day');
+    expect(root.querySelectorAll('[data-chart="days"] rect')).toHaveLength(0);
+    expect(root.textContent).toContain('by project');
+    expect(root.querySelectorAll('[data-chart="projects"] rect')).toHaveLength(1);
+  });
 });
 
 describe('HistoryPanel lifecycle', () => {
+  // The panel always opens on the Sessions tab, the only tab the filter means anything on, so it
+  // should be usable the instant the panel is open rather than needing an extra click into the box
+  // first: the same reason the roster focuses its own filter when '/' opens it.
+  it('focuses the filter input on open', () => {
+    const { root, panel } = harness([summary()]);
+    panel.toggle();
+    expect(document.activeElement).toBe(root.querySelector('.history-filter'));
+  });
+
   it('closes when toggled twice', () => {
     const { root, panel } = harness();
     panel.toggle();
@@ -299,15 +335,24 @@ describe('HistoryPanel lifecycle', () => {
   });
 
   // A subscription left behind would keep rendering into a detached element for the life of the
-  // page, once per store change, and there is one per open.
+  // page, once per store change, and there is one per open. Two subscriptions, not one: the
+  // sessions and stats tabs re-render off Store's own listeners, and the events tab re-renders off
+  // EventStore's separate list (see the `offs` field comment), so a leak in the second one would
+  // pass a test that only checked the first.
   it('drops its store subscription on close', () => {
     const { store, panel } = harness();
     const count = () => (store as unknown as { listeners: Set<unknown> }).listeners.size;
+    // Store's own constructor already holds one EventStore subscription of its own (to report what
+    // has been read), so the panel's baseline is whatever that leaves behind, not zero.
+    const eventsCount = () => (store.events as unknown as { listeners: unknown[] }).listeners.length;
+    const baseEvents = eventsCount();
     expect(count()).toBe(0);
     panel.toggle();
     expect(count()).toBe(1);
+    expect(eventsCount()).toBe(baseEvents + 1);
     panel.close();
     expect(count()).toBe(0);
+    expect(eventsCount()).toBe(baseEvents);
   });
 
   // agent:tail fires on every streamed line of every transcript, and rewriting the list for one

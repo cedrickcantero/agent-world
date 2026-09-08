@@ -11,6 +11,7 @@ import { PermissionStore } from './ui/permissions.js';
 import { followLaunch } from './state/followLaunch.js';
 import { RosterPanel } from './ui/roster.js';
 import { HistoryPanel } from './ui/history.js';
+import { exclusiveOpen } from './ui/exclusivePanels.js';
 import { rankAgents } from './ui/rank.js';
 import { nextNeedy } from './ui/nextNeedy.js';
 import { startPresence, reportPresenceOnConnect } from './ui/presence.js';
@@ -53,8 +54,16 @@ export function boot() {
   // itself, since that type is in CONTROL_MESSAGE_TYPES, so there is nothing to sign here.
   const history = new HistoryPanel(ui, store, (sessionId, cwd) => net?.send({ type: 'session:open', sessionId, cwd }));
 
+  // Both panels render fixed over the same corner (see .roster-panel and .history-panel in
+  // styles.css), and the history panel is the larger of the two, so opening it over an open
+  // roster used to hide the roster completely while it stayed live and subscribed. Wrapped once
+  // here rather than at each of the roster's three call sites below, so a call site that opens
+  // either panel gets the "close the other" step for free instead of having to remember it.
+  const openRoster = exclusiveOpen(roster, [history], (opts?: { needyOnly?: boolean }) => roster.toggle(opts));
+  const openHistory = exclusiveOpen(history, [roster], () => history.toggle());
+
   scene.onOpenRoster = () => {
-    roster.toggle();
+    openRoster();
     // Focused so you can type immediately, which is the whole point of a key over a click.
     roster.filter?.focus();
   };
@@ -92,8 +101,8 @@ export function boot() {
   };
 
   new TopBar(ui, store, (p) => scene.agentLayer?.setProjectFilter(p), () => launchPanel.open(), {
-    onToggleAttention: () => roster.toggle({ needyOnly: true }),
-    onToggleHistory: () => history.toggle(),
+    onToggleAttention: () => openRoster({ needyOnly: true }),
+    onToggleHistory: () => openHistory(),
     isMuted: () => chime.muted,
     onToggleMute,
   });
