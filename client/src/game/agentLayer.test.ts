@@ -261,6 +261,126 @@ describe('AgentLayer motion', () => {
     expect((layer as any).lastActivity.size).toBe(0);
   });
 
+  // The freeze toggle (Task 7) is tested end to end for its button and its preference elsewhere;
+  // what is missing here is the TRANSITION -- what happens to an agent that is already standing
+  // at a prop the moment the toggle flips off, and what happens to it the moment the toggle flips
+  // back on. Both are the entire reason the control exists, and both cut straight through the
+  // seam between SETTLE_MS and RETURN_MS that the three tests above this comment are already
+  // guarding: `enabled` is read only by destinationFor's own early return, never by
+  // effectiveActivity, so the linger and settle bookkeeping keeps running frame after frame
+  // whether or not motion is switched on. These tests pin that down instead of leaving it to be
+  // re-derived from the source every time someone asks what freezing actually does.
+  it('sends a settled agent straight to its seat the instant motion is disabled, not held in place where it stands', () => {
+    const { scene, layer } = motionHarness(busy(0));
+    const sprite = scene.madeSprites[0];
+    const prop = propPoint(cub, 'terminal');
+    const seat = agent().position;
+
+    layer.update(SETTLE_MS, true);
+    expect(at(sprite)).toEqual(prop);
+
+    // destinationFor's very first line is `if (!enabled || !activity) return seat;` -- it is
+    // checked before the settle window, before the cubicle lookup, before anything else, and it
+    // does not consult where the sprite currently stands. "Freeze" is the button's label, but
+    // the code does not pause the sprite mid-scene the way that name suggests: it sends every
+    // agent straight home, on the very next frame, regardless of how settled it was a moment
+    // before.
+    layer.update(SETTLE_MS + 1, false);
+    expect(at(sprite)).toEqual(seat);
+  });
+
+  it('returns straight to the prop when motion is re-enabled, with no fresh settle wait, because the settle stamp is not reset by the toggle', () => {
+    const { scene, layer } = motionHarness(busy(0));
+    const sprite = scene.madeSprites[0];
+    const prop = propPoint(cub, 'terminal');
+    const seat = agent().position;
+
+    layer.update(SETTLE_MS, true);
+    expect(at(sprite)).toEqual(prop);
+
+    layer.update(SETTLE_MS + 1, false);
+    expect(at(sprite)).toEqual(seat);
+
+    // Motion comes back on one frame later, with the SAME activity still on the wire (the agent
+    // fixture below was never re-applied, so its `since: 0` is untouched). A reader would
+    // reasonably expect "unfreezing" to behave like a first sighting: two seconds at the seat
+    // before the walk earns itself again. It does not, and the reason is that the settle check
+    // in destinationFor is `now - activity.since < SETTLE_MS`, and `since` is not a function of
+    // the toggle at all -- effectiveActivity() keeps re-deriving it every frame, disabled frames
+    // included, always carrying forward the ORIGINAL stamp from the very first sighting (see its
+    // "resumed" branch). By the time motion is switched back on, that original stamp is already
+    // far outside the settle window, so the walk is served immediately with nothing left to wait
+    // out.
+    layer.update(SETTLE_MS + 2, true);
+    expect(at(sprite)).toEqual(prop);
+  });
+
+  it('does not corrupt the linger: an agent frozen mid-linger and then unfrozen ends up exactly where an agent that was never frozen does', () => {
+    const prop = propPoint(cub, 'terminal');
+    const seat = agent().position;
+
+    // Two identical worlds driven by the identical sequence of activity changes, differing only
+    // in whether motion is switched off for a stretch in the middle. If disabling motion were to
+    // corrupt the linger's own bookkeeping -- the held entry's `seenAt`, or the `since` a
+    // resumption carries forward -- the two would diverge once motion comes back on. If it does
+    // not, an agent frozen mid-linger and then unfrozen is indistinguishable, once unfrozen, from
+    // one that sat there enabled the entire time.
+    const control = motionHarness(busy(0));
+    const frozen = motionHarness(busy(0));
+    const controlSprite = control.scene.madeSprites[0];
+    const frozenSprite = frozen.scene.madeSprites[0];
+
+    control.layer.update(SETTLE_MS, true);
+    frozen.layer.update(SETTLE_MS, true);
+    expect(at(controlSprite)).toEqual(prop);
+    expect(at(frozenSprite)).toEqual(prop);
+
+    // The activity stops on both -- the gap the linger exists to cover.
+    control.store.apply({ type: 'agent:upsert', agent: agent() });
+    frozen.store.apply({ type: 'agent:upsert', agent: agent() });
+
+    // The control stays enabled and simply lingers at the prop through this frame. The frozen
+    // twin gets the identical frame with motion off: forced to its seat, same as the standalone
+    // disabled test above. The two are EXPECTED to diverge here -- that divergence is what
+    // "frozen" means -- the question this test is actually asking is only settled once motion
+    // comes back on.
+    control.layer.update(3000, true);
+    frozen.layer.update(3000, false);
+    expect(at(controlSprite)).toEqual(prop);
+    expect(at(frozenSprite)).toEqual(seat);
+
+    // The same tool resumes on both. Late enough that the server, which cannot tell this is a
+    // resumption rather than a new visit (see effectiveActivity's own comment on this), stamps a
+    // brand new `since`. The frozen twin is STILL disabled on this frame -- and this is the crux
+    // of the test, because effectiveActivity() runs unconditionally every frame no matter what
+    // `enabled` is; only destinationFor's early return is gated on it. So the resumption has to
+    // be folded into the frozen twin's held state on this very frame, even though its visible
+    // answer this frame is still "seat".
+    const resumedAt = 5000;
+    control.store.apply({ type: 'agent:upsert', agent: agent({ activity: { kind: 'terminal', since: resumedAt } }) });
+    frozen.store.apply({ type: 'agent:upsert', agent: agent({ activity: { kind: 'terminal', since: resumedAt } }) });
+    control.layer.update(resumedAt, true);
+    frozen.layer.update(resumedAt, false);
+    expect(at(controlSprite)).toEqual(prop);
+    expect(at(frozenSprite)).toEqual(seat);
+
+    // Motion comes back on for the frozen twin, well after the ORIGINAL held seenAt's RETURN_MS
+    // boundary (SETTLE_MS + RETURN_MS = 6000) but still inside the RESUMED activity's own settle
+    // window if it had NOT carried its stamp forward (resumedAt + SETTLE_MS = 7000). Those two
+    // boundaries are picked apart on purpose: if the frozen frame above had failed to fold the
+    // resumption into the held entry -- for instance because some future change skipped
+    // effectiveActivity() entirely while disabled -- the held entry's `seenAt` would still be
+    // sitting at SETTLE_MS from the original visit, this frame would find it expired, the agent
+    // would be judged as a brand-new visit starting from the RESUMED `since`, and it would land
+    // on the seat, still waiting out a settle window it should not owe. Because the real code
+    // keeps folding every frame's activity into the held entry regardless of `enabled`, none of
+    // that happens: the frozen twin walks straight to the prop, matching the control exactly.
+    frozen.layer.update(6500, true);
+    control.layer.update(6500, true);
+    expect(at(frozenSprite)).toEqual(prop);
+    expect(at(frozenSprite)).toEqual(at(controlSprite));
+  });
+
   // The three tests below are about the seam between the two rules, not about either one alone.
   // SETTLE_MS keeps an agent in its chair until an activity has held long enough to be worth
   // crossing the room for; RETURN_MS keeps it at the prop for a moment after the activity stops.
