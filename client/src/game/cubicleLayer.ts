@@ -3,6 +3,7 @@ import { TILE, type Cubicle, type Desk } from '@agent-world/shared';
 import type { Store, StoreEvent } from '../state/store.js';
 import type { Overlay } from '../ui/overlay.js';
 import { blockedTiles } from './blocked.js';
+import { propPoint } from './props.js';
 
 // Lighter than the outer wall/divider texture (0x1a1f2e fill, WorldScene.create()'s tile 1) so a
 // cubicle reads as a quiet partition around one project's desk, not another stretch of the same
@@ -23,17 +24,47 @@ const ROOM_FILL = 0x131a2e, ROOM_ALPHA = 0.6;
 // of the room, so everything that stands on that floor draws over it.
 const ROOM_DEPTH = 1;
 
+// The three activities that get a piece of furniture drawn in the room. 'library' is left out on
+// purpose: a library activity walks an agent to a real shelf across the map (see props.ts), not to
+// anything this layer owns, so drawing a fourth prop here would just be an unused rectangle nobody
+// ever stands at.
+const PROP_KINDS = ['terminal', 'files', 'search'] as const;
+type PropKind = (typeof PROP_KINDS)[number];
+
+// Roughly three quarters of a tile: big enough to read as an object sitting on the floor, small
+// enough to stay clearly smaller than a wall segment (a full TILE square) and the floor tint (the
+// whole room), which is what lets a test -- or a person glancing at the screen -- tell a prop
+// apart from either without measuring pixels.
+const PROP_SIZE = TILE * 0.75;
+
+// Same band as DeskLayer's markers (depth 3): above the wall ring (2) so a prop against the left
+// wall is never swallowed by it, below shelves (4) and, critically, below AgentSprite's depth 5 --
+// an agent standing at its prop must render on top of the furniture, not under it.
+const PROP_DEPTH = 3;
+
+// One colour per kind, chosen only to be visibly different from each other against ROOM_FILL and
+// from each other: not meant to resemble the tool they stand for, just to say "different activity"
+// at a glance before the sprite is close enough to read.
+const PROP_COLORS: Record<PropKind, number> = {
+  terminal: 0x4ade80, // green
+  files: 0x60a5fa, // blue
+  search: 0xfbbf24, // amber
+};
+
 // One Graphics object per cubicle, redrawn wholesale on every sync() rather than diffed tile by
 // tile: a cubicle is at most 13x16 tiles, and this only ever runs on a snapshot or map event, not
 // per frame.
 class CubicleWalls {
   private readonly gfx: Phaser.GameObjects.Graphics;
   private readonly floor: Phaser.GameObjects.Graphics;
+  private readonly props: Phaser.GameObjects.Graphics;
   constructor(scene: Phaser.Scene) {
     this.floor = scene.add.graphics();
     this.floor.setDepth(ROOM_DEPTH);
     this.gfx = scene.add.graphics();
     this.gfx.setDepth(WALL_DEPTH);
+    this.props = scene.add.graphics();
+    this.props.setDepth(PROP_DEPTH);
   }
 
   // `blocked` is the exact set WorldScene.buildMap feeds into the tilemap's own collision layer
@@ -57,6 +88,7 @@ class CubicleWalls {
       this.tile(blocked, cubicle.x, y);
       this.tile(blocked, cubicle.x + cubicle.w - 1, y);
     }
+    this.drawProps(cubicle);
   }
 
   private tile(blocked: ReadonlySet<string>, x: number, y: number) {
@@ -64,7 +96,22 @@ class CubicleWalls {
     this.gfx.fillRect(x * TILE, y * TILE, TILE, TILE).strokeRect(x * TILE, y * TILE, TILE, TILE);
   }
 
-  destroy() { this.gfx.destroy(); this.floor.destroy(); }
+  // One rectangle per activity kind, centred on propPoint(cubicle, kind) -- the same function
+  // AgentLayer calls to decide where an agent walks. Importing it here rather than re-deriving the
+  // offsets is the whole point: if this drawing and the walking ever computed their own numbers,
+  // the two would be free to drift apart and an agent would end up standing a tile from the
+  // furniture that is supposed to explain what it is doing.
+  private drawProps(cubicle: Cubicle) {
+    this.props.clear();
+    for (const kind of PROP_KINDS) {
+      const p = propPoint(cubicle, kind);
+      this.props.fillStyle(PROP_COLORS[kind], 1).fillRect(
+        p.x - PROP_SIZE / 2, p.y - PROP_SIZE / 2, PROP_SIZE, PROP_SIZE,
+      );
+    }
+  }
+
+  destroy() { this.gfx.destroy(); this.floor.destroy(); this.props.destroy(); }
 }
 
 /**

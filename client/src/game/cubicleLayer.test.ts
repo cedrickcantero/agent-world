@@ -4,6 +4,7 @@ import type { Cubicle, Desk } from '@agent-world/shared';
 import { Store } from '../state/store.js';
 import { Overlay } from '../ui/overlay.js';
 import { CubicleLayer, nameplatePoint, nameplateText } from './cubicleLayer.js';
+import { propPoint } from './props.js';
 
 const cubicle = (over: Partial<Cubicle> = {}): Cubicle => ({ projectId: '/w/p1', x: 2, y: 4, w: 13, h: 16, doorX: 8, doorY: 19, ...over });
 const desk = (over: Partial<Desk> = {}): Desk => ({ id: '/w/p1', name: 'p1', path: '/w/p1', position: { x: 128, y: 192 }, ...over });
@@ -102,5 +103,46 @@ describe('CubicleLayer', () => {
     layer.destroy();
     expect(scene.madeGraphics.every((g: any) => g.destroyed)).toBe(true);
     expect(root.querySelectorAll('.ov.cubicle')).toHaveLength(0);
+  });
+});
+
+// The two other rectangles this layer draws are both a full tile or larger: the floor tint is the
+// room interior (11x14 tiles here), and every wall segment is exactly one tile (32x32). A prop is
+// smaller than a whole tile on both axes, which is enough to tell it apart from either without
+// hard-coding a specific prop size here.
+function isPropSized(r: { w: number; h: number }): boolean {
+  return r.w < 32 && r.h < 32;
+}
+
+describe('CubicleLayer props', () => {
+  const PROPS = ['terminal', 'files', 'search'] as const;
+
+  it('draws one prop per kind, centred on the point agents are walked to', () => {
+    // The two have to be derived from the same function. If the drawing used its own offsets,
+    // agents would stand a tile away from their furniture and every test that checked only one
+    // side of it would still pass.
+    const { scene } = harness([cubicle()], [desk()]);
+    const props = scene.madeGraphics.flatMap((g: any) => g.rects).filter(isPropSized);
+    expect(props).toHaveLength(3);
+    for (const kind of PROPS) {
+      const p = propPoint(cubicle(), kind);
+      expect(props.some((r: any) => r.x <= p.x && p.x <= r.x + r.w && r.y <= p.y && p.y <= r.y + r.h)).toBe(true);
+    }
+  });
+
+  it('draws props behind the agent sprites', () => {
+    // Sprites sit at depth 5 (AgentSprite). Furniture drawn on top of that would hide the agent
+    // standing at it, which is the one moment the prop exists to explain.
+    const { scene } = harness([cubicle()], [desk()]);
+    for (const g of scene.madeGraphics) expect(g.depth).toBeLessThan(5);
+  });
+
+  it('destroys its props when the cubicles are replaced', () => {
+    // A relayout replaces every cubicle, and a note edit triggers a relayout. Without teardown
+    // this leaks three graphics per cubicle per note edit for the life of the page.
+    const { store, scene } = harness([cubicle()], [desk()]);
+    const before = scene.madeGraphics.length;
+    store.apply({ type: 'snapshot', state: { ...store.state, cubicles: [] } as any });
+    expect(scene.madeGraphics.filter((g: any) => !g.destroyed).length).toBeLessThan(before);
   });
 });
