@@ -9,11 +9,18 @@ export interface RawActivity { kind: ActivityKind; path?: string }
 // and that only works if the mapping is one a person can hold in their head. A tool that is not
 // here has no destination and leaves the agent seated, which is the honest answer for most of
 // them: there is no scenery for fetching a URL.
-const KIND_BY_TOOL: Record<string, ActivityKind> = {
+//
+// Object.create(null) rather than a plain `{}` literal: the key is a tool name straight out of a
+// transcript, chosen by the model or an MCP server, so nothing stops it from being `constructor`
+// or `toString`. A plain object answers those lookups from Object.prototype instead of its own
+// (empty) data, handing back a function where the caller expects `undefined | ActivityKind`. That
+// is not a hypothetical, it is what a plain literal here actually does, so do not "simplify" this
+// back to `{}`.
+const KIND_BY_TOOL: Record<string, ActivityKind> = Object.assign(Object.create(null), {
   Bash: 'terminal',
   Read: 'files', Edit: 'files', Write: 'files', NotebookEdit: 'files',
   Grep: 'search', Glob: 'search',
-};
+});
 
 /**
  * What the agent is touching, from the same entry deriveStatus reads.

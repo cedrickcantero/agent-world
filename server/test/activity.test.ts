@@ -39,6 +39,15 @@ describe('activityFrom', () => {
     expect(activityFrom(null)).toBeUndefined();
   });
 
+  // KIND_BY_TOOL is indexed by a tool name straight out of the transcript, so it must not be
+  // readable as a plain object's prototype. A tool named `constructor` or `toString` would
+  // otherwise resolve to an inherited function instead of undefined, silently breaking the
+  // "no destination" contract this same describe block asserts above.
+  it('has no opinion about a tool named after an Object.prototype member', () => {
+    expect(activityFrom(assistant('constructor', {}))).toBeUndefined();
+    expect(activityFrom(assistant('toString', {}))).toBeUndefined();
+  });
+
   // Matches deriveStatus, which takes the FIRST tool_use block in the entry. The two read the same
   // block on purpose: an agent cannot be at the terminal for its status and at the shelves for its
   // sprite in the same instant.
