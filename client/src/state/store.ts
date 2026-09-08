@@ -1,4 +1,4 @@
-import type { Agent, ClientMessage, Note, PermissionContext, ServerMessage, TailLine, WorldEvent, WorldState } from '@agent-world/shared';
+import type { Agent, ClientMessage, Note, PermissionContext, ServerMessage, SessionSummary, TailLine, WorldEvent, WorldState } from '@agent-world/shared';
 import { EventStore } from './eventStore.js';
 
 export type StoreEvent =
@@ -16,7 +16,8 @@ export type StoreEvent =
   // the server's replay still emitted, and the listener would then chime and re-notify for whatever
   // unrelated event happened to be at the head of the list.
   | { type: 'event'; event: WorldEvent }
-  | { type: 'agent:send:result'; agentId: string; ok: boolean; reason?: string };
+  | { type: 'agent:send:result'; agentId: string; ok: boolean; reason?: string }
+  | { type: 'history' };
 
 const TAIL_MAX = 30;
 
@@ -26,6 +27,14 @@ export class Store {
   state: WorldState = emptyState();
   connected = false;
   events = new EventStore();
+  // The session index from the server: a list of summaries for all transcripts on disk. The list is
+  // replaced rather than merged because the server sends the whole index every time: it is a few
+  // hundred summaries, the server already holds them in memory, and merging would need a removal
+  // rule for a transcript that has gone.
+  sessions: SessionSummary[] = [];
+  // How many transcripts the server found but could not read, a count for the UI to report without
+  // logging details.
+  sessionsUnreadable = 0;
   private listeners = new Set<(e: StoreEvent) => void>();
   // What was read as of the last time events.on() fired. EventStore's notification carries no
   // payload (it just means "something changed"), so the newly-read ids are found by diffing
@@ -97,6 +106,14 @@ export class Store {
   note(id: string) { return this.state.notes.find((n) => n.id === id); }
 
   setConnected(v: boolean) { this.connected = v; this.emit({ type: 'connection', connected: v }); }
+
+  /** Asks the server for the session index (list of summaries of all transcripts on disk). The
+   * message is read-only, so it carries no token: the read-only socket half never required one.
+   * Does nothing if there is no sender. */
+  requestSessions(): void {
+    if (!this.send) return;
+    this.send.send({ type: 'history:sessions' });
+  }
 
   // Invariant: upserts mutate the agents/notes arrays in place (splice-by-index or push), but
   // removals replace them with a new filtered array. Consumers must re-read store.state on every
@@ -179,6 +196,14 @@ export class Store {
       // which is the panel's business and never part of WorldState.
       case 'agent:send:result':
         this.emit({ type: 'agent:send:result', agentId: msg.agentId, ok: msg.ok, reason: msg.reason });
+        break;
+      // The server sends the whole index every time: it is a few hundred summaries, the server
+      // already holds them in memory, so we replace rather than merge. Merging would need a
+      // removal rule for a transcript that has gone (deleted from disk, e.g.).
+      case 'history:sessions':
+        this.sessions = msg.sessions;
+        this.sessionsUnreadable = msg.unreadable;
+        this.emit({ type: 'history' });
         break;
     }
   }

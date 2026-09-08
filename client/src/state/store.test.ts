@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import type { Agent, ClientMessage, Desk, Note, WorldEvent, WorldState } from '@agent-world/shared';
+import type { Agent, ClientMessage, Desk, Note, SessionSummary, WorldEvent, WorldState } from '@agent-world/shared';
 import { Store } from './store.js';
 
 const agent = (id: string): Agent => ({ id, kind: 'session', name: id, project: 'p', cwd: '/p', startedAt: 0, lastActivityAt: 0, status: 'working', tail: [], tasks: [], messageable: false, owned: false, spriteIndex: 0, position: { x: 1, y: 1 } });
@@ -7,6 +7,10 @@ const note = (id: string): Note => ({ id, vaultId: 'V', title: id, folder: '', r
 const desk = (path: string): Desk => ({ id: path, name: path.split('/').pop()!, path, position: { x: 1, y: 1 } });
 const worldEvent = (over: Partial<WorldEvent> = {}): WorldEvent => ({
   id: 'e1', kind: 'turn:ended', agentId: 'a', agentName: 'a', project: 'p', owned: true, at: 0, ...over,
+});
+const summary = (over: Partial<SessionSummary> = {}): SessionSummary => ({
+  sessionId: 's1', cwd: '/w/demo', project: 'demo', startedAt: 0, endedAt: 1,
+  durationMs: 1, bytes: 10, ...over,
 });
 const snapshot = (): WorldState => ({ agents: [agent('a')], notes: [note('V/n')], vaults: [{ id: 'V', name: 'V', path: '/v', noteCount: 1 }], links: [], desks: [], cubicles: [], parseFailures: 0, map: { width: 51, height: 20, dividerX: 23 } });
 
@@ -236,5 +240,33 @@ describe('Store', () => {
     s.setConnected(true);
     expect(s.connected).toBe(true);
     expect(events[0]).toEqual({ type: 'connection', connected: true });
+  });
+
+  it('holds the sessions the server sends and emits', () => {
+    const s = new Store();
+    const seen: string[] = [];
+    s.on((e) => seen.push(e.type));
+    s.apply({ type: 'history:sessions', sessions: [summary()], unreadable: 2 });
+    expect(s.sessions.map((x) => x.sessionId)).toEqual(['s1']);
+    expect(s.sessionsUnreadable).toBe(2);
+    expect(seen).toEqual(['history']);
+  });
+
+  it('replaces the previous list rather than appending to it', () => {
+    const s = new Store();
+    s.apply({ type: 'history:sessions', sessions: [summary({ sessionId: 'a' })], unreadable: 0 });
+    s.apply({ type: 'history:sessions', sessions: [summary({ sessionId: 'b' })], unreadable: 0 });
+    expect(s.sessions.map((x) => x.sessionId)).toEqual(['b']);
+  });
+
+  it('asks the server for the index', () => {
+    const sent: ClientMessage[] = [];
+    const s = new Store({ send: (m) => sent.push(m) });
+    s.requestSessions();
+    expect(sent).toEqual([{ type: 'history:sessions' }]);
+  });
+
+  it('asking with no sender does not throw', () => {
+    expect(() => new Store().requestSessions()).not.toThrow();
   });
 });
