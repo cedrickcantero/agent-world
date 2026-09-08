@@ -112,7 +112,10 @@ export const FAN_SLOTS = FAN.length;
 /**
  * Where the agent holding `slot` stands to use one of its cubicle's props, as a world point.
  *
- * Wraps rather than throwing past FAN_SLOTS: the tenth concurrent agent at one prop in one room
+ * Wraps rather than throwing past FAN_SLOTS. Note the ceiling is nine agents in one ROOM, not
+ * nine at one prop: a slot is claimed for every agent in the room, seated ones included, because
+ * the claim is what keeps it stable while it walks. One session with nine subagents reaches it.
+ * Past that, the tenth concurrent agent at one prop in one room
  * reuses the first slot and the stacking comes back, exactly as layout.ts's own seat wrap
  * reintroduces its defect past SEAT_COLS * SEAT_ROWS. Both numbers are far outside what this
  * codebase's own "two terminals in one repository is ordinary" case ever anticipates.

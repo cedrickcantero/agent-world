@@ -395,8 +395,10 @@ Two sessions in one repository share a cubicle, and so does every subagent, whic
 parent's working directory. They do not share a pixel: each agent claims a place to stand in its own
 room and keeps it for as long as it is there, so a session and its subagent both running `Bash`
 stand beside each other at the same terminal and either one can be highlighted, opened, read or
-messaged. Two agents reading the same note stand beside each other at its shelf the same way. This
-is the same problem the desk seating above solves, one layer up.
+messaged. Two agents in the SAME room reading the same note stand apart at its shelf too, though
+two in different rooms still share that shelf's own point: a place to stand is claimed per room,
+and a shelf belongs to no room. This is the same problem the desk seating above solves, one
+layer up, and the shelf case is only half solved.
 
 An agent that stops mid-tool is not left standing at the prop. The server only shows an activity
 while the session is actually working, so a session that is Ctrl-C'd, crashes, or simply goes quiet
