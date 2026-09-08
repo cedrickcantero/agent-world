@@ -47,6 +47,21 @@ export interface WorldEvent {
 
 export interface Position { x: number; y: number }
 
+export type ActivityKind = 'terminal' | 'files' | 'search' | 'library';
+
+/**
+ * What an agent is touching right now, as scenery rather than as data: the client walks the
+ * agent's sprite to a matching prop. Optional because most of an agent's life has no destination
+ * worth crossing a room for, and absent means "sitting at your seat".
+ */
+export interface Activity {
+  kind: ActivityKind;
+  /** `library` only: the note being touched, resolved from a path by the layout. */
+  noteId?: string;
+  /** When this KIND last changed, not when a poll observed it. The client paces off this. */
+  since: number;
+}
+
 export interface Agent {
   id: string;               // sessionId, or `${sessionId}/${agentId}` for subagents
   kind: 'session' | 'subagent';
@@ -60,6 +75,7 @@ export interface Agent {
   lastActivityAt: number;
   status: AgentStatus;
   currentTool?: string;
+  activity?: Activity;
   tail: TailLine[];
   tasks: Task[];
   messageable: boolean;

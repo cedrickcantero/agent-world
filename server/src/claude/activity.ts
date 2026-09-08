@@ -1,0 +1,37 @@
+import type { ActivityKind } from '@agent-world/shared';
+import type { Entry } from './entry.js';
+
+/** What the tracker produces, before the layout resolves a path into a note. */
+export interface RawActivity { kind: ActivityKind; path?: string }
+
+// Which prop a tool sends an agent to. Deliberately a small table rather than a clever rule: the
+// point of the feature is that a glance at the office tells you what kind of work is happening,
+// and that only works if the mapping is one a person can hold in their head. A tool that is not
+// here has no destination and leaves the agent seated, which is the honest answer for most of
+// them: there is no scenery for fetching a URL.
+const KIND_BY_TOOL: Record<string, ActivityKind> = {
+  Bash: 'terminal',
+  Read: 'files', Edit: 'files', Write: 'files', NotebookEdit: 'files',
+  Grep: 'search', Glob: 'search',
+};
+
+/**
+ * What the agent is touching, from the same entry deriveStatus reads.
+ *
+ * Separate from deriveStatus rather than folded into it: that function's contract is status, it is
+ * called from paths that have no interest in scenery, and widening it is how one small function
+ * quietly becomes two wearing one name. Both are called side by side in the tracker, from the same
+ * `last` entry, so they can never disagree about which tool is running.
+ */
+export function activityFrom(last: Entry | null): RawActivity | undefined {
+  if (!last || last.kind !== 'assistant') return undefined;
+  const tool = last.blocks.find((b) => b.type === 'tool_use');
+  if (!tool?.toolName) return undefined;
+  const kind = KIND_BY_TOOL[tool.toolName];
+  if (!kind) return undefined;
+  // Only a string is a path. A tool input is whatever the model sent, so `file_path` can be
+  // missing, or a number, and the layout is about to compare this against real vault paths.
+  const input = (tool.toolInput ?? {}) as Record<string, unknown>;
+  const path = kind === 'files' && typeof input.file_path === 'string' ? input.file_path : undefined;
+  return path ? { kind, path } : { kind };
+}
