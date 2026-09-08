@@ -19,7 +19,11 @@ export function describeEvent(e: WorldEvent): string {
 export function agoLabel(at: number, now: number): string {
   const s = Math.max(0, Math.round((now - at) / 1000));
   if (s < 60) return `${s}s`;
-  if (s < 3600) return `${Math.round(s / 60)}m`;
+  // Each branch checks its OWN rounded value, not the raw seconds. Guarding on seconds while
+  // displaying separately rounded minutes is what produced "60m" for anything from 59m30s up, which
+  // reads as an hour without saying so.
+  const m = Math.round(s / 60);
+  if (m < 60) return `${m}m`;
   return `${Math.round(s / 3600)}h`;
 }
 

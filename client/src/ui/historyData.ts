@@ -23,7 +23,11 @@ export function durationLabel(ms: number): string {
   if (ms <= 0) return '';
   const s = Math.round(ms / 1000);
   if (s < 60) return `${s}s`;
-  if (s < 3600) return `${Math.round(s / 60)}m`;
+  // Each branch checks its OWN rounded value, not the raw seconds. Guarding on seconds while
+  // displaying separately rounded minutes is what produced "60m" for anything from 59m30s up, which
+  // reads as an hour without saying so.
+  const m = Math.round(s / 60);
+  if (m < 60) return `${m}m`;
   return `${Math.round(s / 3600)}h`;
 }
 
@@ -39,13 +43,25 @@ export function matchesQuery(s: SessionSummary, query: string): boolean {
 /** Sessions per calendar day over the last `days`, oldest first so a bar chart reads left to right.
  *  Empty days are included: a chart that omits them lies about the shape of a week. */
 export function perDay(sessions: readonly SessionSummary[], now: number, days = 30): DayCount[] {
-  const key = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+  // LOCAL calendar days, never UTC. toISOString would bucket by UTC, so for anyone east or west of
+  // Greenwich a session near local midnight lands on the wrong bar and "today" is wrong for a
+  // window as wide as their offset. At UTC+8 that is every session before 8am local.
+  const key = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   const counts = new Map<string, number>();
-  for (const s of sessions) counts.set(key(s.endedAt), (counts.get(key(s.endedAt)) ?? 0) + 1);
+  for (const s of sessions) {
+    const k = key(new Date(s.endedAt));
+    counts.set(k, (counts.get(k) ?? 0) + 1);
+  }
   const out: DayCount[] = [];
-  for (let i = days - 1; i >= 0; i--) {
-    const k = key(now - i * DAY_MS);
+  // Stepped with setDate rather than by subtracting 24 hours, so a daylight saving change cannot
+  // skip or repeat a bar.
+  const cursor = new Date(now);
+  cursor.setHours(0, 0, 0, 0);
+  cursor.setDate(cursor.getDate() - (days - 1));
+  for (let i = 0; i < days; i++) {
+    const k = key(cursor);
     out.push({ label: k.slice(5), count: counts.get(k) ?? 0 });
+    cursor.setDate(cursor.getDate() + 1);
   }
   return out;
 }

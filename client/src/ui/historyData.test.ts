@@ -35,6 +35,13 @@ describe('durationLabel', () => {
   it('says nothing useful rather than 0s for a session with no measurable duration', () => {
     expect(durationLabel(0)).toBe('');
   });
+
+  // Guarding on raw seconds while displaying separately rounded minutes produced "60m", which reads
+  // as an hour without saying so.
+  it('never renders sixty of a smaller unit', () => {
+    expect(durationLabel(3_599_000)).toBe('1h');
+    expect(durationLabel(59_600)).toBe('1m');
+  });
 });
 
 describe('matchesQuery', () => {
@@ -82,6 +89,15 @@ describe('perDay', () => {
 
   it('ignores sessions older than the window', () => {
     expect(perDay([session({ endedAt: T0 - 10 * DAY })], T0, 3).every((d) => d.count === 0)).toBe(true);
+  });
+
+  // The bug this guards: bucketing by toISOString is UTC, so at UTC+8 every session before 8am
+  // local landed on the previous day's bar, and "today" was wrong for the first eight hours.
+  it('buckets by the local calendar day, not by UTC', () => {
+    const localMidnightish = new Date(T0);
+    localMidnightish.setHours(0, 30, 0, 0);
+    const days = perDay([session({ endedAt: localMidnightish.getTime() })], T0, 2);
+    expect(days.at(-1)!.count).toBe(1);
   });
 
   it('labels each day', () => {
