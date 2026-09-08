@@ -206,8 +206,11 @@ reconnecting survives the reconnect too. A read is also broadcast to the other c
 it is recorded, so two open tabs cannot disagree about what you have already dealt with.
 
 The file is compacted when it passes ten thousand lines, and a compaction rewrites it down to at
-most five thousand: events older than thirty days go, and what is left is taken newest first, each
-event counted along with its own read marker. The gap between the two figures is deliberate. A
+most five thousand LINES, which is not the same as five thousand events: events older than thirty
+days go, and what is left is taken newest first, each event charged one line for itself and a
+second for its read marker if it has one. So the floor is five thousand events when none of them
+has been read and two and a half thousand when all of them have, which is the case worth planning
+for, since reading is what the queue is for. The gap between the two figures is deliberate. A
 rewrite that filled the file back up to the size that triggered it re-triggered on the very next
 append, which is a full file rewrite for every event that arrives.
 
@@ -272,10 +275,16 @@ between rather than showing whatever the last open left behind.
 
 Three tabs, plus a filter that means something on the first of them alone:
 
-- **Sessions** lists every session the server's transcript index could summarize, newest first: the
+- **Sessions** lists the sessions the server's transcript index could summarize, newest first: the
   transcript's own title when it set one, otherwise the same project-plus-short-id fallback a live
   session uses, so a session is not called one thing while it runs and something else once it is
-  history. The index never reads a transcript whole, only its first and last 64KB (on a real machine
+  history. A row also carries when the session ran and how long it took, the first as a time ago
+  within the day and as a local calendar date beyond that, since a hundred-odd undated rows leave
+  list position as the only way to place anything in time. The newest fifty are drawn and the rest
+  are counted in a line beneath them, for the same reason the project chart stops at ten and a
+  note's link list stops at forty: the index grows with the transcript directory and nothing ever
+  removes an entry. The cap is a drawing limit and not a search one, so the filter below still
+  reaches every session, which is how you get at the ones past the fiftieth. The index never reads a transcript whole, only its first and last 64KB (on a real machine
   that is 110 files totalling 440MB, averaging about 4MB each, and parsing all of that is not
   something this feature can afford), rescanned every `HISTORY_POLL_MS` (see Configuration, above)
   since a past session's summary cannot change between scans anyway. The filter narrows this tab
@@ -292,8 +301,11 @@ Three tabs, plus a filter that means something on the first of them alone:
   the directory have to ride along on the click itself rather than being looked up from a registry.
 
 - **Events** is the same event stream the roster and the attention pill already read (see Attention,
-  above), shown here in full and newest first rather than ranked by who needs you, with an already
-  read row dimmed rather than dropped. Nothing here is clickable: reading an event, which clears its
+  above), shown here newest first rather than ranked by who needs you, with an already read row
+  dimmed rather than dropped. It is a window on that stream and not the whole of it: the page holds
+  the last fifty events and the server replays that many on connect, while the log behind them
+  keeps thirty days. Once the list is at that fifty the tab says so, rather than looking like a
+  complete record that happens to start in the middle of last Tuesday. Nothing here is clickable: reading an event, which clears its
   pill count, stays the roster's job, and a history row that silently marked something read on a
   glance would sit oddly in a tab that is about looking back rather than acting.
 
@@ -438,6 +450,13 @@ What that does and does not protect:
   send an `Origin` header of its own choosing and read the token from `/control-token`, exactly as
   the page does. Closing that would mean refusing a missing `Origin` outright, which would lock out
   the test suites and the fixture.
+- `history:sessions` is deliberately not token gated either, and it is the widest read this server
+  offers. It is a read, and the token gates code execution rather than reading, so the rule is
+  applied consistently. But it is worth being precise about what a local process that opens the
+  socket now gets for one unsigned message: every working directory, project name, transcript
+  title, model and git branch the index found on disk, for every Claude Code session this machine
+  has ever run, not only the ones live right now. The read-only half of phase 1 exposed the current
+  world; this exposes the whole history of it. Same trust boundary, materially more behind it.
 - `client:presence` is deliberately not token gated: it is a client describing itself, not an
   action on an agent. It does now decide something, though, since the server routes a desktop
   interrupt on it, so a local process that keeps reporting `{focused: true}` can silence every
