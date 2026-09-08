@@ -260,4 +260,147 @@ describe('AgentLayer motion', () => {
     expect((layer as any).aimed.size).toBe(0);
     expect((layer as any).lastActivity.size).toBe(0);
   });
+
+  // The three tests below are about the seam between the two rules, not about either one alone.
+  // SETTLE_MS keeps an agent in its chair until an activity has held long enough to be worth
+  // crossing the room for; RETURN_MS keeps it at the prop for a moment after the activity stops.
+  // The server clears an agent's activity the instant the newest transcript record is not a tool
+  // use, and stamps a fresh `since` when the next one starts, because that is all it can see from
+  // the transcript. So a single stretch of one tool arrives at the client as several activities
+  // with several `since` stamps, and the settle rule must not be served again for each of them
+  // from a chair the agent is not sitting in.
+  //
+  // `sprite.x/y` is the assertion rather than the tween list because it says where the agent
+  // actually IS at the end of a frame, which is the thing a person looking at the office sees.
+  // (The fake tween lands the sprite on its destination immediately; see fakeScene.)
+  const at = (s: { x: number; y: number }) => ({ x: s.x, y: s.y });
+
+  it('stays at the prop when the same activity stops and starts again inside the linger', () => {
+    const { store, scene, layer } = motionHarness(busy(0));
+    const sprite = scene.madeSprites[0];
+    const aims = aimSpy(layer, 'a1');
+    const prop = propPoint(cub, 'terminal');
+    const seat = agent().position;
+
+    layer.update(SETTLE_MS, true);
+    expect(at(sprite)).toEqual(prop);
+
+    // The gap between two calls of the same tool: a text reply lands, the tracker sees a record
+    // that is not a tool use, and the activity vanishes from the wire. The linger covers it.
+    store.apply({ type: 'agent:upsert', agent: agent() });
+    layer.update(3000, true);
+    expect(at(sprite)).toEqual(prop);
+
+    // The same tool resumes, late enough in the linger that the linger alone cannot cover the rest
+    // of this test. The server has no way to know it is a resumption, so it stamps a brand new
+    // `since`. Measured against that stamp the settle window has not passed, and an agent placed
+    // by it would be sent home to a chair it is not sitting in -- for two seconds, then straight
+    // back to the prop it never really left. Counting the aims made during this one frame is what
+    // pins that down: the walk this frame must be to the prop, not to the seat.
+    const resumedAt = 5000;
+    store.apply({ type: 'agent:upsert', agent: agent({ activity: { kind: 'terminal', since: resumedAt } }) });
+    const start = aims.length;
+    layer.update(resumedAt, true);
+    expect(aims.slice(start)).toEqual([prop]);
+    expect(at(sprite)).toEqual(prop);
+    expect(at(sprite)).not.toEqual(seat);
+
+    // These two frames are the point of the test. The first is past RETURN_MS from the last frame
+    // the ORIGINAL sighting was on the wire, so nothing is holding the sprite in place any more --
+    // only the resumed activity's own `since` decides, and it has to be the carried one. The
+    // second is the last frame before the server's fresh stamp would have settled, which is the
+    // whole window the agent would otherwise have spent sitting in a chair it never left.
+    layer.update(SETTLE_MS + RETURN_MS, true);
+    expect(at(sprite)).toEqual(prop);
+    layer.update(resumedAt + SETTLE_MS - 1, true);
+    expect(at(sprite)).toEqual(prop);
+  });
+
+  it('serves the settle window again when the same activity returns after the linger has expired', () => {
+    const { store, scene, layer } = motionHarness(busy(0));
+    const sprite = scene.madeSprites[0];
+    const prop = propPoint(cub, 'terminal');
+    const seat = agent().position;
+
+    layer.update(SETTLE_MS, true);
+    expect(at(sprite)).toEqual(prop);
+
+    // Long enough with no activity that the agent has given up and gone home.
+    store.apply({ type: 'agent:upsert', agent: agent() });
+    layer.update(SETTLE_MS + RETURN_MS, true);
+    expect(at(sprite)).toEqual(seat);
+
+    // This is a genuinely new visit, not a resumption: nothing is being carried over, so it earns
+    // its walk the way any first sighting does. The boundary matters as much as the case above --
+    // a linger that were carried forward unconditionally would teleport the agent to the prop on
+    // the first frame of every later activity of the same kind, however long the office had been
+    // quiet in between.
+    const since = SETTLE_MS + RETURN_MS + 1000;
+    store.apply({ type: 'agent:upsert', agent: agent({ activity: { kind: 'terminal', since } }) });
+    layer.update(since, true);
+    expect(at(sprite)).toEqual(seat);
+    layer.update(since + SETTLE_MS - 1, true);
+    expect(at(sprite)).toEqual(seat);
+    layer.update(since + SETTLE_MS, true);
+    expect(at(sprite)).toEqual(prop);
+  });
+
+  it('waits at the old prop while a different activity serves its settle window', () => {
+    const { store, scene, layer } = motionHarness(busy(0));
+    const sprite = scene.madeSprites[0];
+    const terminal = propPoint(cub, 'terminal');
+    const files = propPoint(cub, 'files');
+    const seat = agent().position;
+
+    layer.update(SETTLE_MS, true);
+    expect(at(sprite)).toEqual(terminal);
+
+    // A different tool starts while the agent is still standing at the terminal. Its settle window
+    // has to be waited out somewhere, and the chair is the one wrong answer: the agent is not in
+    // it, so serving the window from there means a walk home and a walk back out, which is the
+    // flicker both rules exist to prevent. Waiting at the prop it is already at costs nothing.
+    const since = 2500;
+    store.apply({ type: 'agent:upsert', agent: agent({ activity: { kind: 'files', since } }) });
+    layer.update(3000, true);
+    expect(at(sprite)).toEqual(terminal);
+    expect(at(sprite)).not.toEqual(seat);
+    layer.update(since + SETTLE_MS - 1, true);
+    expect(at(sprite)).toEqual(terminal);
+
+    // Once the newcomer has held long enough to be worth the walk, it wins and the agent crosses
+    // the room -- directly, without a detour through the chair.
+    layer.update(since + SETTLE_MS, true);
+    expect(at(sprite)).toEqual(files);
+  });
+
+  it('treats two different notes as two different visits, even though both are library reads', () => {
+    // The only activity whose destination is not fixed by its kind: a library read walks to one
+    // particular shelf across the map. So a second library read of a DIFFERENT note is a new
+    // journey that has to earn its own settle window, exactly like a different kind would -- while
+    // a resumption of the SAME note is the free case above. Matching on kind alone would collapse
+    // the two and teleport the agent across the map on the first frame of the second read.
+    const shelfA = { id: 'v/a', vaultId: 'v', title: 'a', folder: '', relPath: 'a.md', frontmatter: {}, position: { x: 900, y: 300 } };
+    const shelfB = { ...shelfA, id: 'v/b', title: 'b', relPath: 'b.md', position: { x: 900, y: 500 } };
+    const reading = (id: string, since: number) => agent({ activity: { kind: 'library' as const, noteId: id, since } });
+
+    const store = new Store();
+    store.state = { ...store.state, agents: [reading('v/a', 0)], cubicles: [cub], notes: [shelfA, shelfB] };
+    const { overlay } = newOverlay();
+    const scene = fakeScene();
+    const layer = new AgentLayer(scene, store, overlay);
+    const sprite = scene.madeSprites[0];
+
+    layer.update(SETTLE_MS, true);
+    expect(at(sprite)).toEqual(shelfA.position);
+
+    const since = 3000;
+    store.apply({ type: 'agent:upsert', agent: reading('v/b', since) });
+    layer.update(since, true);
+    expect(at(sprite)).toEqual(shelfA.position);
+    layer.update(since + SETTLE_MS - 1, true);
+    expect(at(sprite)).toEqual(shelfA.position);
+
+    layer.update(since + SETTLE_MS, true);
+    expect(at(sprite)).toEqual(shelfB.position);
+  });
 });

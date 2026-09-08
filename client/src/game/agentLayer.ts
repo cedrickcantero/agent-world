@@ -1,12 +1,31 @@
 import Phaser from 'phaser';
-import { TILE, samePath, type Activity, type Agent, type Cubicle, type Position } from '@agent-world/shared';
+import { TILE, isCaseInsensitiveFs, samePath, type Activity, type Agent, type Cubicle, type Position } from '@agent-world/shared';
 import type { Store, StoreEvent } from '../state/store.js';
 import type { Overlay } from '../ui/overlay.js';
 import { AgentSprite, bubbleFor } from './AgentSprite.js';
-import { destinationFor, RETURN_MS } from './props.js';
+import { destinationFor, RETURN_MS, SETTLE_MS } from './props.js';
 
 const NAME_HEAD = 8;
 const NAME_TAIL = 4;
+
+// Probed once, at module load, and then passed to samePath explicitly. samePath's default argument
+// re-runs isCaseInsensitiveFs() on every call, and that probe is not free in the browser: with no
+// `process` to read it concatenates navigator.platform and navigator.userAgent into a fresh string
+// and runs a regex over it. cubicleFor calls samePath once per cubicle per sprite per frame, so at
+// 60fps a world of a few dozen cubicles and sprites was rebuilding that string thousands of times
+// a second for an answer that is fixed for the life of the tab: it describes the filesystem the
+// world is being viewed from, which cannot change while the page is open.
+const CASE_INSENSITIVE_FS = isCaseInsensitiveFs();
+
+/**
+ * Whether two sightings of an activity are the same visit, meaning they send the sprite to the
+ * same place. `kind` picks the prop, and for a `library` activity `noteId` picks which shelf
+ * across the map, so two different notes are two different visits even though both are `library`
+ * and each has to earn its own walk.
+ */
+function sameTarget(a: Activity, b: Activity): boolean {
+  return a.kind === b.kind && a.noteId === b.noteId;
+}
 
 // Truncate in the middle, not at the end: derived session names share a long common prefix
 // (the project name), so the distinguishing part is usually the suffix. Keeping both ends
@@ -84,10 +103,12 @@ export class AgentLayer {
     else s.apply(a);
     // AgentSprite.apply() walks the sprite back to the seat whenever the agent's server position
     // differs from where the sprite currently stands, which is true of every upsert that lands
-    // while the sprite is away at a prop -- and upserts land constantly (a new tail line, a status
-    // change). That walk makes this layer's record of where it aimed the sprite a lie, so drop it
-    // and let the next frame decide again; the seat walk is cancelled a frame later rather than
-    // dragging the agent home on every message.
+    // while the sprite is away at a prop. Upserts are not frequent -- agentTracker polls at 1 Hz
+    // and computes its dedupe key with the tail explicitly excluded, so at most about one a second
+    // and only on a real state change, never merely on a new tail line -- but one is enough: that
+    // walk makes this layer's record of where it aimed the sprite a lie, so drop it and let the
+    // next frame decide again; the seat walk is cancelled a frame later rather than dragging the
+    // agent home on every upsert.
     this.aimed.delete(a.id);
     this.refreshOverlay(s);
   }
@@ -124,9 +145,11 @@ export class AgentLayer {
   // samePath, not ===: a cubicle's projectId is the project's absolute path (it equals the Desk.id
   // it encloses), and the server matches a session's cwd to that path on the same terms: a
   // trailing separator ignored, and case folded where the filesystem folds it. isDeskOccupied
-  // pairs the two this way for exactly the same reason.
+  // pairs the two this way for exactly the same reason. The case-folding flag is passed rather
+  // than defaulted so the probe behind it does not run once per cubicle per sprite per frame; see
+  // CASE_INSENSITIVE_FS. The folding itself is unchanged.
   private cubicleFor(a: Agent): Cubicle | undefined {
-    return this.store.state.cubicles.find((c) => samePath(a.cwd, c.projectId));
+    return this.store.state.cubicles.find((c) => samePath(a.cwd, c.projectId, CASE_INSENSITIVE_FS));
   }
 
   // A note can be deleted while an agent is still reading it, so this is allowed to find nothing:
@@ -141,13 +164,61 @@ export class AgentLayer {
    * first noticed. Those differ: an upsert drops an activity between two frames, so measuring from
    * the notice would stretch every linger by however long that gap happened to be, and the wait
    * would depend on the frame rate rather than on RETURN_MS.
+   *
+   * WHY AN INCOMING ACTIVITY DOES NOT SIMPLY REPLACE THE HELD ONE. This function is the only place
+   * where both halves of the placement rule are visible, so it is where they have to be composed.
+   * The server clears an agent's activity the instant the newest transcript record is not a tool
+   * use and stamps a fresh `since` when the next one starts, which is all it can honestly report
+   * from a transcript: it cannot see that the tool starting now is the one that stopped a moment
+   * ago. So one uninterrupted stretch of a tool reaches this client as several activities carrying
+   * several `since` stamps. Replacing the held entry with each of them would hand destinationFor a
+   * `since` of "just now" every time, its settle window would be unexpired, and it would answer
+   * SEAT -- for an agent that is standing at the prop, has not stopped using it, and would walk
+   * home for two seconds and then walk straight back. That is exactly the behaviour RETURN_MS
+   * exists to prevent, and the linger below already holds the sprite in place across the gap; it
+   * is only the arrival of the resumed activity that undoes it.
    */
   private effectiveActivity(a: Agent, now: number): Activity | undefined {
-    if (a.activity) { this.lastActivity.set(a.id, { activity: a.activity, seenAt: now }); return a.activity; }
     const held = this.lastActivity.get(a.id);
-    if (!held) return undefined;
-    if (now - held.seenAt >= RETURN_MS) { this.lastActivity.delete(a.id); return undefined; }
-    return held.activity;
+    // The held entry counts only while its linger is unexpired. Computed once here because both
+    // branches below need it: an absent activity is held over by it, and an incoming one is judged
+    // against it. An expired entry is dropped whichever branch runs, so nothing keeps a stale
+    // activity alive on a sprite that has since gone quiet.
+    const linger = held && now - held.seenAt < RETURN_MS ? held : undefined;
+    if (held && !linger) this.lastActivity.delete(a.id);
+
+    if (!a.activity) return linger?.activity;
+
+    if (linger && sameTarget(linger.activity, a.activity)) {
+      // The same activity, resumed inside the linger: one visit that the wire happened to report
+      // in pieces. It carries the HELD `since`, the stamp of the first sighting of this stretch,
+      // not the server's new one. That is the right stamp because `since` is only ever read as
+      // "how long has this held", and this target has held, without the agent leaving it, since
+      // that first stamp -- the gap in the middle is an artefact of what the transcript shows, not
+      // a moment the agent spent doing something else. Using it means the settle window is served
+      // once per visit rather than once per report, so a resumption is free and the agent simply
+      // stays where it already is. `seenAt` is still `now`: the linger measures the wire, and the
+      // activity is on the wire again this frame.
+      const resumed = { ...a.activity, since: linger.activity.since };
+      this.lastActivity.set(a.id, { activity: resumed, seenAt: now });
+      return resumed;
+    }
+
+    if (linger && now - a.activity.since < SETTLE_MS) {
+      // A different target arrived while the linger still holds, and it has not settled yet. Its
+      // settle window has to be waited out somewhere, and the seat is the one wrong place: the
+      // agent is not in it, so serving the window from there is a walk home followed by a walk
+      // back out, the same flicker the settle rule was written to stop. Wait it out at the prop
+      // the agent is already standing at, and let the newcomer take over below the moment it has
+      // held long enough to be worth the walk. The held entry is deliberately left untouched --
+      // its `seenAt` is when its own activity was last on the wire, so its linger keeps expiring
+      // on schedule and a newcomer that never settles does not pin the agent to the old prop.
+      return linger.activity;
+    }
+
+    // A genuinely new visit: nothing to carry over, so it earns its walk from its own stamp.
+    this.lastActivity.set(a.id, { activity: a.activity, seenAt: now });
+    return a.activity;
   }
 
   /**
