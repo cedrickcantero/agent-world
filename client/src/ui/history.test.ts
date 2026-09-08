@@ -4,6 +4,8 @@ import type { ClientMessage, SessionSummary, WorldEvent } from '@agent-world/sha
 import { Store } from '../state/store.js';
 import { HistoryPanel } from './history.js';
 import { isTextEntryFocused } from './textEntry.js';
+import { whenLabel } from './historyData.js';
+import { EVENT_MAX } from '../state/eventStore.js';
 
 const DAY = 24 * 60 * 60 * 1000;
 // A fixed "now" so the day chart has a stable window and the ago labels do not drift with the clock.
@@ -157,6 +159,45 @@ describe('HistoryPanel sessions tab', () => {
     panel.toggle();
     expect(root.textContent).toContain('3 unreadable');
   });
+
+  // The design document asks a row for "the project, the title, when it ran and for how long", and
+  // it was missing the third. With a hundred-odd undated rows the only signal of when anything
+  // happened was list position, which only answers "before or after" and only for the rows on
+  // screen.
+  it('says when a session ran as well as how long it took', () => {
+    const { root, panel } = harness([summary({ title: 'the big refactor', endedAt: NOW - 3 * DAY, durationMs: 45_000 })]);
+    panel.toggle();
+    const row = root.querySelector('.history-row.session') as HTMLElement;
+    expect(row.querySelector('.when')!.textContent).toBe(whenLabel(NOW - 3 * DAY, NOW));
+    expect(row.querySelector('.dur')!.textContent).toBe('45s');
+  });
+
+  // About 110 sessions on a real machine today, growing with the transcript directory forever and
+  // nothing anywhere that removes one. perProject caps at ten and format.ts has capLinks for the
+  // same reason; this list had no cap at all.
+  it('caps how many rows it draws and says how many it left off', () => {
+    const many = Array.from({ length: 60 }, (_, i) => summary({ sessionId: `s${i}`, title: `session ${i}`, startedAt: NOW - i * 1000 }));
+    const { root, panel } = harness(many);
+    panel.toggle();
+    expect(root.querySelectorAll('.history-row.session')).toHaveLength(50);
+    expect(root.textContent).toContain('10 older sessions not shown');
+  });
+
+  // The cap is a drawing limit, not a search limit. Filtering only the visible page would make the
+  // filter useless for exactly the sessions the cap hid, which are the ones you cannot scroll to.
+  it('filters the whole list, not only the rows the cap left visible', () => {
+    const many = Array.from({ length: 60 }, (_, i) => summary({ sessionId: `s${i}`, title: `session ${i}`, startedAt: NOW - i * 1000 }));
+    const { root, panel } = harness(many);
+    panel.toggle();
+    const input = root.querySelector('.history-filter') as HTMLInputElement;
+    // The 59th newest, well past the 50 row cap.
+    input.value = 'session 58';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    const rows = [...root.querySelectorAll('.history-row.session')];
+    expect(rows).toHaveLength(1);
+    expect(rows[0].textContent).toContain('session 58');
+    expect(root.textContent).not.toContain('not shown');
+  });
 });
 
 describe('HistoryPanel events tab', () => {
@@ -213,6 +254,28 @@ describe('HistoryPanel events tab', () => {
     tab(root, 'events');
     events.add(event({ agentName: 'late-arrival' }));
     expect(root.textContent).toContain('late-arrival');
+  });
+
+  // This tab shows a window on the stream, not the stream: EventStore keeps EVENT_MAX and the
+  // server replays that many on connect, while the log behind them keeps up to ten thousand lines
+  // over thirty days. At the cap the tab is complete-looking and wrong, with nothing to say the
+  // older events exist, which is the gap the sessions tab's unreadable line already fills for the
+  // other list.
+  it('says the list is a window once it is at its cap', () => {
+    const { root, events, panel } = harness();
+    for (let i = 0; i < EVENT_MAX; i++) events.add(event({ id: `e${i}`, at: NOW - i * 1000 }));
+    panel.toggle();
+    tab(root, 'events');
+    expect(root.querySelectorAll('.history-row.event')).toHaveLength(EVENT_MAX);
+    expect(root.textContent).toContain(`the last ${EVENT_MAX} events`);
+  });
+
+  it('says nothing of the sort while the list is short of the cap', () => {
+    const { root, events, panel } = harness();
+    for (let i = 0; i < EVENT_MAX - 1; i++) events.add(event({ id: `e${i}`, at: NOW - i * 1000 }));
+    panel.toggle();
+    tab(root, 'events');
+    expect(root.textContent).not.toContain('older ones are in');
   });
 });
 

@@ -127,6 +127,10 @@ html, body { margin: 0; height: 100%; background: #07080c; color: #cfd3dc; font-
 .history-row .name { color: #e6e9f0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .history-row .what { color: #8a93a8; }
 .history-row .when { margin-left: auto; color: #565f74; }
+/* A session row carries two times, not one: when it ran (.when, pushed right by the auto margin
+   above) and how long it took (.dur, immediately after it). Same colour, because they are the same
+   weight of information; the gap on .history-row is what keeps them from reading as one number. */
+.history-row .dur { color: #565f74; }
 /* An event row is a record, not a control: acting on one is the roster's job, so it must not look
    clickable here. */
 .history-row.event { cursor: default; }

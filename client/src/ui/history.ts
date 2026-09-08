@@ -1,8 +1,9 @@
 import type { SessionSummary, WorldEvent } from '@agent-world/shared';
 import type { Store } from '../state/store.js';
 import { describeEvent, agoLabel } from './roster.js';
-import { durationLabel, matchesQuery, perDay, perProject, sessionLabel } from './historyData.js';
-import { esc } from './format.js';
+import { durationLabel, matchesQuery, perDay, perProject, sessionLabel, whenLabel } from './historyData.js';
+import { capLinks, esc } from './format.js';
+import { EVENT_MAX } from '../state/eventStore.js';
 
 type Tab = 'sessions' | 'events' | 'stats';
 
@@ -15,6 +16,14 @@ type Tab = 'sessions' | 'events' | 'stats';
 const CHART_W = 300;
 const DAYS_H = 60;
 const PROJECT_ROW_H = 16;
+// How many session rows are drawn at once. The list is every transcript the index could summarize,
+// which is already about 110 on a real machine and grows with the transcript directory forever,
+// with nothing anywhere that ever removes one. perProject caps at ten for the same reason and
+// format.ts has capLinks for the same reason again; this is the third instance of one pattern.
+// Higher than those two because this is the tab you scroll, not a chart or a row of buttons, and
+// because the filter searches the WHOLE list rather than the visible page, so what the cap costs
+// is scrolling, not reach.
+const MAX_SESSIONS_SHOWN = 50;
 // Rounds an SVG coordinate to 2 decimal places, so the markup does not carry floating point noise
 // like 133.33333333333334 for every bar and label. Shared by bar() and label() rather than each
 // keeping its own copy: two copies of the same one-liner is the kind of drift that shows up as a
@@ -27,8 +36,9 @@ const round2 = (v: number) => Math.round(v * 100) / 100;
  *
  * Three tabs over three different sources, deliberately in one panel. Sessions are transcripts on
  * disk, indexed by the server and asked for on every open; events are the same in-memory queue the
- * roster and the attention pill read, shown here in full rather than ranked; stats are the sessions
- * again, counted. Splitting them into three panels would mean three buttons in a top bar that is
+ * roster and the attention pill read, shown here newest first rather than ranked (the queue holds a
+ * window, not the whole log, and this tab says so when it is at that window's edge); stats are the
+ * sessions again, counted. Splitting them into three panels would mean three buttons in a top bar that is
  * already crowded, for three views of the same question.
  *
  * Opens and closes rather than living on screen, for the same reason the roster does: this is for
@@ -191,23 +201,41 @@ export class HistoryPanel {
     const rows = this.store.sessions
       .filter((s) => matchesQuery(s, this.query))
       .sort((a, b) => b.startedAt - a.startedAt);
+    // Capped AFTER filtering, never before: the filter is how you reach a session that is not on
+    // the first page, so it has to search the whole list. Capping first would make it search the
+    // page you can already see, which is the one search nobody needs.
+    const { shown, more } = capLinks(rows, MAX_SESSIONS_SHOWN);
+    const now = this.now();
     const body = rows.length === 0
       ? `<div class="history-empty">${this.query ? 'No session matches that' : 'No sessions yet'}</div>`
-      : rows.map((s) => this.sessionRow(s)).join('');
-    return body + this.unreadableNote();
+      : shown.map((s) => this.sessionRow(s, now)).join('');
+    return body + this.moreNote(more) + this.unreadableNote();
   }
 
-  private sessionRow(s: SessionSummary): string {
+  private sessionRow(s: SessionSummary, now: number): string {
     // The cwd rides in a data attribute because session:open needs it: the server resolves nothing
     // for this message (the whole point is reaching a session the world stopped tracking), so the
     // directory has to travel with the id. Both go through esc: a title comes from a transcript
     // this app did not author, and a directory name can legitimately contain a quote.
+    //
+    // When it ran and for how long are two different questions and both are on the row. Without the
+    // first, a hundred-odd undated rows offer nothing but list position to place a session in time,
+    // and position only answers "before or after" for the rows still on screen.
     return `
       <div class="history-row session" data-session-id="${esc(s.sessionId)}" data-cwd="${esc(s.cwd)}" title="${esc(s.cwd)}">
         <span class="name">${esc(sessionLabel(s))}</span>
         <span class="what">${esc(s.project)}</span>
-        <span class="when">${esc(durationLabel(s.durationMs))}</span>
+        <span class="when">${esc(whenLabel(s.endedAt, now))}</span>
+        <span class="dur">${esc(durationLabel(s.durationMs))}</span>
       </div>`;
+  }
+
+  /** How many sessions the cap left off the end. Said in the panel rather than left to be inferred
+   *  from a list that simply stops, the same way unreadableNote() reports what the index could not
+   *  read: a truncated list that does not say it is truncated reads as a complete one. */
+  private moreNote(more: number): string {
+    if (!more) return '';
+    return `<div class="history-note">${more} older ${more === 1 ? 'session' : 'sessions'} not shown; the filter searches all of them</div>`;
   }
 
   /** How many transcripts the server found but could not read. The server counts them instead of
@@ -224,7 +252,18 @@ export class HistoryPanel {
     const events = this.store.events.all();
     if (events.length === 0) return '<div class="history-empty">Nothing has happened yet</div>';
     const now = this.now();
-    return events.map((e) => this.eventRow(e, now)).join('');
+    return events.map((e) => this.eventRow(e, now)).join('') + this.eventCapNote(events.length);
+  }
+
+  /** Said out loud once the list is at its cap, because at that point this tab is a window rather
+   *  than the whole stream and nothing else on screen says so. The page holds EVENT_MAX events and
+   *  the server replays that many on connect, while the log behind it keeps up to ten thousand
+   *  lines over thirty days: the older ones exist, they are simply not here. Same reasoning as
+   *  unreadableNote() on the sessions tab, which is the only place an incomplete index is admitted
+   *  to be incomplete. */
+  private eventCapNote(shown: number): string {
+    if (shown < EVENT_MAX) return '';
+    return `<div class="history-note">the last ${EVENT_MAX} events; older ones are in the server's log</div>`;
   }
 
   private eventRow(e: WorldEvent, now: number): string {

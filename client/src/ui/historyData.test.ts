@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { SessionSummary } from '@agent-world/shared';
-import { durationLabel, matchesQuery, perDay, perProject, sessionLabel } from './historyData.js';
+import { durationLabel, matchesQuery, perDay, perProject, sessionLabel, whenLabel } from './historyData.js';
 
 const DAY = 24 * 60 * 60 * 1000;
 const T0 = Date.parse('2026-09-07T12:00:00.000Z');
@@ -23,6 +23,7 @@ function crossesUtcMidnight(base: number): number {
   d.setHours(d.getTimezoneOffset() < 0 ? 0 : 23, 30, 0, 0);
   return d.getTime();
 }
+
 const session = (over: Partial<SessionSummary> = {}): SessionSummary => ({
   sessionId: '7e713ff5-d95b-4a0c-85dc-a81822175e58', cwd: '/w/demo', project: 'demo',
   startedAt: T0, endedAt: T0 + 60_000, durationMs: 60_000, bytes: 4096, ...over,
@@ -60,6 +61,37 @@ describe('durationLabel', () => {
   it('never renders sixty of a smaller unit', () => {
     expect(durationLabel(3_599_000)).toBe('1h');
     expect(durationLabel(59_600)).toBe('1m');
+  });
+});
+
+describe('whenLabel', () => {
+  // Inside the first day the ago form is what you want to read, and it is the same wording the
+  // roster and the events tab use for the same idea, from the same function.
+  it('says how long ago for a session that ran today', () => {
+    expect(whenLabel(T0 - 20 * 60_000, T0)).toBe('20m');
+    expect(whenLabel(T0 - 6 * 60 * 60_000, T0)).toBe('6h');
+  });
+
+  // agoLabel stops at hours by design, since the queue it was written for only holds recent
+  // events. Left alone, a transcript from last month renders as "720h".
+  it('gives a local calendar date to anything older than a day, not a count of hours', () => {
+    const label = whenLabel(T0 - 30 * DAY, T0);
+    expect(label).toBe(localMonthDay(T0 - 30 * DAY));
+    expect(label).not.toMatch(/h$/);
+  });
+
+  // The same MM-DD the day chart labels its bars with, and local for the same reason: the date a
+  // person reads off a row has to be the date they remember working, not the UTC one.
+  it('dates by the local calendar day, not the UTC one', () => {
+    const at = crossesUtcMidnight(T0 - 5 * DAY);
+    expect(new Date(at).toISOString().slice(5, 10)).not.toBe(localMonthDay(at));
+    expect(whenLabel(at, T0)).toBe(localMonthDay(at));
+  });
+
+  // A summary the index could not date at all. The epoch's own date rendered as a real one would
+  // claim January 1970 happened, the same reason durationLabel is empty for zero.
+  it('says nothing rather than dating a session with no end time', () => {
+    expect(whenLabel(0, T0)).toBe('');
   });
 });
 
