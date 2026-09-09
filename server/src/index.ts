@@ -132,7 +132,10 @@ async function main() {
   // cubicle, and an agent with no cubicle never walks to any of the furniture either.
   const projectWatcher = new ProjectWatcher({ roots: cfg.projectDirs });
   projectWatcher.on('change', (next: ProjectInput[]) => store.setProjects(next));
-  await projectWatcher.start();
+  // Hands over the list already discovered above rather than letting start() scan again: two
+  // independent scans a few milliseconds apart could disagree with each other (see the comment
+  // in ProjectWatcher.start()), and the store has already been seeded from this exact list.
+  await projectWatcher.start(projects);
 
   // Loaded before startServer, not alongside it: a client can connect the instant the server
   // starts listening, and an unloaded log would tell that first connection its backlog is empty,

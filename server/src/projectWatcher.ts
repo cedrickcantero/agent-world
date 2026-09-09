@@ -55,10 +55,24 @@ export class ProjectWatcher extends EventEmitter {
     this.debounceMs = opts.debounceMs ?? 300;
   }
 
-  async start(): Promise<void> {
+  async start(seedProjects?: ProjectInput[]): Promise<void> {
+    // A watcher that was stopped and started again used to stay silently dead: stop() sets
+    // `stopped` and nothing ever cleared it, so rescan() kept returning immediately forever.
+    // Nothing restarts a watcher today, but there is no reason the next thing that does should
+    // have to know about a flag this class owns and never resets.
+    this.stopped = false;
     // The starting list, remembered but never emitted: index.ts has already discovered it and
     // handed it to the store, so emitting here would relayout the whole world on boot for nothing.
-    this.last = key(await this.discoverProjects(this.roots));
+    //
+    // When the caller already ran its own discovery, it can hand that exact list in as
+    // seedProjects instead of letting this method scan a second time. The two scans used to be
+    // independent: a project created in the few milliseconds between index.ts's scan and this
+    // one landed in this method's `last` but not in the list the store had already been given,
+    // and since only the key changing triggers an emission, nothing would ever tell the store
+    // about it -- the store's stale list and this method's fresher one simply never disagreed
+    // loudly enough to be noticed. Reusing the caller's own list removes the second scan
+    // entirely, so there is nothing left for it to disagree with.
+    this.last = key(seedProjects ?? await this.discoverProjects(this.roots));
     await Promise.all(this.roots.map((root) => new Promise<void>((resolve) => {
       const w = watch(root, {
         ignoreInitial: true,

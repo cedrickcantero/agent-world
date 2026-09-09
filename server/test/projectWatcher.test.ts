@@ -67,8 +67,15 @@ describe('ProjectWatcher', () => {
     expect(changes[0].map((p) => p.name).sort()).toEqual(['a', 'b', 'c']);
   });
 
-  // A file is not a project, and neither is a dotfile. Emitting for one would relayout the entire
-  // world every time anything at all was written at the top of a workspace root.
+  // This only proves that IF a rescan runs for a file event, the key comparison in rescan() keeps
+  // it from being emitted (the file changes nothing discoverProjects would find, so the scanned
+  // key matches `last` and nothing is emitted). It does NOT prove a file event is kept from
+  // triggering a rescan in the first place -- a mutated watcher that subscribed to chokidar's
+  // catch-all `'all'` event instead of just addDir/unlinkDir would still pass this test, because
+  // the extra rescan it runs would still find the same key and still stay quiet. The scan-count
+  // tests below ('does not scan for a file appearing at the root' and 'does not scan for a
+  // directory created deeper than the root') are what actually pin the listener filter and
+  // depth:0, by counting scans instead of only watching for emissions.
   it('says nothing for a file appearing at the root', async () => {
     const root = await mkdtemp(join(tmpdir(), 'roots-'));
     await mkdir(join(root, 'one'));
@@ -77,6 +84,48 @@ describe('ProjectWatcher', () => {
     await writeFile(join(root, 'notes.md'), 'hello');
     await new Promise((r) => setTimeout(r, 400));
     expect(changes).toEqual([]);
+  });
+
+  // Pins the addDir/unlinkDir-only listeners: a watcher subscribed to chokidar's catch-all 'all'
+  // event instead would still pass every emission-based test above (the key comparison in
+  // rescan() hides the extra rescan, see the comment above), but it would still have RUN a scan it
+  // should not have. Counting discoverProjects calls tells "did not scan" apart from "scanned and
+  // found nothing new", which watching only for emissions cannot do.
+  it('does not scan for a file appearing at the root', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'roots-'));
+    await mkdir(join(root, 'one'));
+    watcher = new ProjectWatcher({ roots: [root], usePolling: true, pollIntervalMs: 30, debounceMs: 60 });
+    let scans = 0;
+    const real = watcher.discoverProjects;
+    watcher.discoverProjects = async (roots: string[]) => { scans++; return real(roots); };
+    await watcher.start();
+    scans = 0; // start() itself scans once, to seed `last`; only what happens after counts here.
+
+    await writeFile(join(root, 'notes.md'), 'hello');
+    await new Promise((r) => setTimeout(r, 400));
+    expect(scans).toBe(0);
+  });
+
+  // Pins depth: 0: without it, chokidar walks the entire tree under each root, and a directory
+  // created two levels down (inside an already-discovered project, the way a git clone or an npm
+  // install fills one after it is created) would be watched and would trigger a rescan of its own
+  // -- reproduced by the reviewer against a real workspace of 16 repositories: 21 directories and
+  // 5ms to ready with depth: 0, versus 8,535 directories and still not ready after 60 seconds
+  // without it. Counting scans catches this the same way as the file test above: a key-comparison
+  // test alone cannot tell "no rescan ran" from "a rescan ran and found nothing new".
+  it('does not scan for a directory created deeper than the root', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'roots-'));
+    await mkdir(join(root, 'one'));
+    watcher = new ProjectWatcher({ roots: [root], usePolling: true, pollIntervalMs: 30, debounceMs: 60 });
+    let scans = 0;
+    const real = watcher.discoverProjects;
+    watcher.discoverProjects = async (roots: string[]) => { scans++; return real(roots); };
+    await watcher.start();
+    scans = 0; // start() itself scans once, to seed `last`; only what happens after counts here.
+
+    await mkdir(join(root, 'one', 'nested'));
+    await new Promise((r) => setTimeout(r, 400));
+    expect(scans).toBe(0);
   });
 
   it('starts and stops cleanly with no roots configured', async () => {
@@ -141,5 +190,62 @@ describe('ProjectWatcher', () => {
     await mkdir(join(root, 'two'));
     await until('two to be discovered', () => changes.length > 1);
     expect(changes.at(-1)!.map((p) => p.name).sort()).toEqual(['one', 'two']);
+  });
+
+  // Regression for the exact bug this whole branch exists to remove: index.ts scans once to seed
+  // the store, then used to let start() scan again independently to seed `last`. Nothing compared
+  // the two, so a project created in the few milliseconds between them landed in `last` but not in
+  // the store's list, and since only the key changing triggers an emission, the store's stale list
+  // was never corrected. Passing the caller's own list into start() removes the second scan
+  // entirely, which removes the disagreement by construction rather than reconciling it after the
+  // fact.
+  it('does not scan again when the caller supplies the starting list', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'roots-'));
+    await mkdir(join(root, 'one'));
+    await mkdir(join(root, 'two'));
+    // Mirrors index.ts, which discovers the list itself (via its own call to discoverProjects,
+    // not through the watcher) before the watcher exists, then hands start() that exact list.
+    const seed = [
+      { id: join(root, 'one'), name: 'one', path: join(root, 'one') },
+      { id: join(root, 'two'), name: 'two', path: join(root, 'two') },
+    ];
+    watcher = new ProjectWatcher({ roots: [root], usePolling: true, pollIntervalMs: 30, debounceMs: 60 });
+    let scans = 0;
+    const real = watcher.discoverProjects;
+    watcher.discoverProjects = async (roots: string[]) => { scans++; return real(roots); };
+    const changes: { name: string }[][] = [];
+    watcher.on('change', (projects: { name: string }[]) => changes.push(projects));
+
+    await watcher.start(seed);
+    // The one scan start() used to always run is exactly what created the two-scans-disagreeing
+    // window; it must not happen at all when the caller already did the work.
+    expect(scans).toBe(0);
+
+    // The seeded list still has to work as a real baseline for future comparisons, not just be
+    // accepted and ignored: a later, unrelated directory event must still produce a correct,
+    // complete change.
+    await mkdir(join(root, 'three'));
+    await until('three to be discovered', () => changes.length > 0);
+    expect(changes.at(-1)!.map((p) => p.name).sort()).toEqual(['one', 'three', 'two']);
+  });
+
+  // stop() sets `stopped` and nothing used to clear it, so a watcher that was stopped and started
+  // again was silently dead forever after: rescan() checks `stopped` first and returns
+  // immediately. Nothing restarts a watcher in production today, which is exactly why this stayed
+  // latent instead of being caught by any existing test.
+  it('can be started again after being stopped, and still reports a change', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'roots-'));
+    await mkdir(join(root, 'one'));
+    const changes = await start(root);
+
+    await mkdir(join(root, 'two'));
+    await until('two to be discovered', () => changes.length > 0);
+
+    await watcher!.stop();
+    await watcher!.start();
+
+    await mkdir(join(root, 'three'));
+    await until('three to be discovered after a restart', () => changes.length > 1);
+    expect(changes.at(-1)!.map((p) => p.name).sort()).toEqual(['one', 'three', 'two']);
   });
 });

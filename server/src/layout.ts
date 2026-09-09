@@ -238,6 +238,15 @@ export class Layout {
     // unreachable: pickNearest (client/src/game/agentLayer.ts) breaks an exact tie in favour of
     // the first sprite, so the second could never be highlighted, opened, read or messaged, and
     // its name label sat exactly under the first's. Two terminals in one repository is ordinary.
+    // Desk seats are keyed by project path (see seatsFor above), and projects are no longer fixed
+    // at boot now that they are discovered live (server/src/projectWatcher.ts): a project that
+    // has since gone away leaves its seats entry with nothing left that could ever match it, so it
+    // would sit here forever, one more entry for every project the process has ever seen across
+    // its whole lifetime. Dropping entries whose desk is not among the ones this call was given
+    // keeps the array bounded by the current project count again, the way it was before projects
+    // could disappear. Filtering by key rather than clearing seats in place also means a project
+    // that reappears later starts with a clean desk, not stale occupants from before it left.
+    this.deskSeats = this.deskSeats.filter((s) => deskPosByPath.has(s.key));
     const pos = new Map<string, Position>();
     for (const s of this.deskSeats) {
       s.seats = s.seats.map((id) => (id && deskKeyOf.get(id) === s.key ? id : null));
