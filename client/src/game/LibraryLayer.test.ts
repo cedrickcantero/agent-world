@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { computeLibraryLabels } from './libraryLayer.js';
+import { computeLibraryLabels } from './LibraryLayer.js';
 
 const n = (vaultId: string, folder: string, x: number, y: number) => ({ vaultId, folder, position: { x, y } });
 

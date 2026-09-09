@@ -3,7 +3,7 @@ import { describe, it, expect, afterEach } from 'vitest';
 import type { Cubicle, Desk } from '@agent-world/shared';
 import { Store } from '../state/store.js';
 import { Overlay } from '../ui/overlay.js';
-import { CubicleLayer, nameplatePoint, nameplateText } from './cubicleLayer.js';
+import { CubicleLayer, nameplatePoint, nameplateText } from './CubicleLayer.js';
 import { propPoint } from './props.js';
 
 const cubicle = (over: Partial<Cubicle> = {}): Cubicle => ({ projectId: '/w/p1', x: 2, y: 4, w: 13, h: 16, doorX: 8, doorY: 19, ...over });
@@ -34,7 +34,7 @@ describe('nameplateText', () => {
 });
 
 // A scene stub with just the surface CubicleWalls touches, recording every fillRect so the tint's
-// own rectangle is observable. Same pattern as deskLayer.test.ts's fakeScene().
+// own rectangle is observable. Same pattern as DeskLayer.test.ts's fakeScene().
 function fakeScene() {
   const made: any[] = [];
   const graphics = () => {

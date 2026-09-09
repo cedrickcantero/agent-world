@@ -5,7 +5,7 @@ import type { Overlay } from '../ui/overlay.js';
 import { ShelfSprite } from './ShelfSprite.js';
 import { LinkLayer } from './LinkLayer.js';
 import { LIBRARY_FOCUS_RADIUS, NOTE_NAME_CAP } from './config.js';
-import { pickNearest } from './agentLayer.js';
+import { pickNearest } from './AgentLayer.js';
 import { shortFolderLabel } from '../ui/labels.js';
 
 // `title` carries the folder's full path (or the vault name, for the root group), so relabel()
@@ -62,7 +62,7 @@ export function computeLibraryLabels(
 
 // Pure distance filter behind LibraryLayer's focus tracking, extracted so it is testable without
 // Phaser: which notes sit within `radius` world px of (x, y). Inclusive at the boundary, same
-// convention as pickNearest()'s radius check in agentLayer.ts. A link (see LinkLayer.redraw) is
+// convention as pickNearest()'s radius check in AgentLayer.ts. A link (see LinkLayer.redraw) is
 // only a candidate to draw when both its endpoints are in this set (plus whatever is pinned --
 // see LibraryLayer.updateFocus). Note *names* are gated separately, by selectVisibleNoteNames()
 // below, not by this set -- see that function's comment for why. Folder labels and vault signs

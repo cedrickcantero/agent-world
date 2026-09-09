@@ -52,7 +52,7 @@ const propGap = (cubicle: Cubicle) => interiorH(cubicle) / 4;
 
 /**
  * Where one of a cubicle's props is DRAWN, as a world point. Same shape as nameplatePoint in
- * cubicleLayer.ts: a pure function of the cubicle rectangle, so the client can place scenery
+ * CubicleLayer.ts: a pure function of the cubicle rectangle, so the client can place scenery
  * without the server layout learning that any of this exists.
  *
  * This is the furniture, not where anybody stands. Agents stand at standPoint below, which fans
@@ -70,7 +70,7 @@ export function propPoint(cubicle: Cubicle, kind: ActivityKind): Position {
 // propPoint is a function of the cubicle and the kind alone, and AgentLayer.cubicleFor matches on
 // cwd, so every session in one repository AND every subagent (which inherits its parent's cwd)
 // resolves to the same three points. Two terminals in /w/demo both running Bash used to tween to
-// exactly the same pixel, and pickNearest (agentLayer.ts) breaks an exact tie in favour of the
+// exactly the same pixel, and pickNearest (AgentLayer.ts) breaks an exact tie in favour of the
 // first sprite in map order: the second could never be highlighted, opened with E, read or
 // messaged while both were there, and its overlay label sat exactly under the first's. A parent
 // running Bash while its subagent runs Bash is the ordinary subagent flow, not an edge case.

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { notesInFocus } from './libraryLayer.js';
+import { notesInFocus } from './LibraryLayer.js';
 
 const n = (id: string, x: number, y: number) => ({ id, position: { x, y } });
 

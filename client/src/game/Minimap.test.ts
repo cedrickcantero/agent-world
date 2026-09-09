@@ -65,7 +65,7 @@ describe('colorForStatus', () => {
 });
 
 // An agent with an unread event needs to stand out on the minimap the same way it does on the
-// floor (see agentLayer.ts's needs-you class): the dot's own status colour already carries meaning
+// floor (see AgentLayer.ts's needs-you class): the dot's own status colour already carries meaning
 // (working vs waiting vs idle), so "needs you" has to override it with one colour reserved for
 // exactly that, rather than compete for the same visual channel.
 describe('dotColorFor', () => {

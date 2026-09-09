@@ -3,9 +3,9 @@ import { describe, it, expect, afterEach, vi } from 'vitest';
 import type { Note, WorldState } from '@agent-world/shared';
 import { Store } from '../state/store.js';
 import { Overlay } from '../ui/overlay.js';
-import { LibraryLayer } from './libraryLayer.js';
+import { LibraryLayer } from './LibraryLayer.js';
 
-// Same stub surface as libraryLayer.escaping.test.ts's fakeScene(): a static group whose create()
+// Same stub surface as LibraryLayer.escaping.test.ts's fakeScene(): a static group whose create()
 // hands back a fake sprite, and a graphics object for LinkLayer.
 function fakeScene() {
   const sprite: any = {

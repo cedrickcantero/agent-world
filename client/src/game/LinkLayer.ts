@@ -2,7 +2,7 @@ import Phaser from 'phaser';
 import type { Note, NoteLink } from '@agent-world/shared';
 
 // Pure focus rule behind LinkLayer.redraw, extracted so it is testable without Phaser: a link
-// draws only when BOTH endpoints are in focus (see libraryLayer.ts's notesInFocus/updateFocus),
+// draws only when BOTH endpoints are in focus (see LibraryLayer.ts's notesInFocus/updateFocus),
 // not merely one. The largest vault's hub notes carry well over a hundred links each, so an
 // either-endpoint rule fans lines across the entire library the moment the avatar nears one
 // (measured in the real vault: 439 lines drawn standing in projects/meridian/concepts). Requiring

@@ -1,5 +1,5 @@
 // Short, distinguishing labels for library folder groups. Plain middle truncation (see
-// agentLayer.ts's truncateName) collapses every `projects/<subvault>/...` group to the same
+// AgentLayer.ts's truncateName) collapses every `projects/<subvault>/...` group to the same
 // leading text once a vault has several project subfolders, which is exactly the largest vault's
 // real shape: 12 of its 17 groups start with `projects/`. This picks the shortest suffix of each
 // folder path that still tells every group in the vault apart, instead of cutting on a fixed

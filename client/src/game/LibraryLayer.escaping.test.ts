@@ -3,7 +3,7 @@ import { describe, it, expect, afterEach } from 'vitest';
 import { LIBRARY_GAP, TILE, type Note, type Vault, type WorldState } from '@agent-world/shared';
 import { Store } from '../state/store.js';
 import { Overlay } from '../ui/overlay.js';
-import { LibraryLayer } from './libraryLayer.js';
+import { LibraryLayer } from './LibraryLayer.js';
 
 // A scene stub with just the surface LibraryLayer's constructor touches: a static group whose
 // create() hands back a fake sprite (so ShelfSprite can wrap it) and a graphics object (so

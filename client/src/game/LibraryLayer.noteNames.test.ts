@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { Note } from '@agent-world/shared';
-import { selectVisibleNoteNames } from './libraryLayer.js';
+import { selectVisibleNoteNames } from './LibraryLayer.js';
 
 const note = (id: string, x: number, y: number): Pick<Note, 'id' | 'position'> => ({ id, position: { x, y } });
 

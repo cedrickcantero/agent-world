@@ -3,7 +3,7 @@ import { describe, it, expect, afterEach } from 'vitest';
 import { SLOT_SPACING, type Agent, type Desk, type WorldState } from '@agent-world/shared';
 import { Store } from '../state/store.js';
 import { Overlay, scaledNameWidth } from '../ui/overlay.js';
-import { DeskLayer, isDeskOccupied } from './deskLayer.js';
+import { DeskLayer, isDeskOccupied } from './DeskLayer.js';
 
 const agent = (over: Partial<Agent> = {}): Agent => ({
   id: 'a1', kind: 'session', name: 'a1', project: 'p', cwd: '/w/p1', startedAt: 0, lastActivityAt: 0,
@@ -34,7 +34,7 @@ describe('isDeskOccupied', () => {
 
 // A scene stub with just the surface DeskLayer's constructor touches: a graphics factory that
 // hands back a fake graphics object, so DeskMarker can wrap it without a real Phaser scene. Same
-// pattern as libraryLayer.escaping.test.ts's fakeScene().
+// pattern as LibraryLayer.escaping.test.ts's fakeScene().
 function fakeScene() {
   // One graphics object per add.graphics() call, honouring the {x, y} config and setPosition, so a
   // marker's actual world position is observable: DeskMarker only ever moved its overlay label,
@@ -106,7 +106,7 @@ describe('DeskLayer', () => {
 
     const occupiedName = items.find((el) => el.classList.contains('occupied'))!.querySelector('.name')!;
     // The bug this guards against: escaped entities appearing as literal visible text (see
-    // libraryLayer.escaping.test.ts, the same real trigger applies to a project's basename).
+    // LibraryLayer.escaping.test.ts, the same real trigger applies to a project's basename).
     expect(occupiedName.textContent).toBe("O'Brien & <Co>");
     expect(occupiedName.textContent).not.toContain('&#39;');
     expect(occupiedName.textContent).not.toContain('&amp;');

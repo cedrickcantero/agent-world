@@ -3,7 +3,7 @@ import { describe, it, expect, afterEach } from 'vitest';
 import { TILE, type Agent, type WorldEvent } from '@agent-world/shared';
 import { Store } from '../state/store.js';
 import { Overlay } from '../ui/overlay.js';
-import { AgentLayer, pickNearest, truncateName, shouldRemoveOverlay } from './agentLayer.js';
+import { AgentLayer, pickNearest, truncateName, shouldRemoveOverlay } from './AgentLayer.js';
 import { propPoint, RETURN_MS, SETTLE_MS } from './props.js';
 import { INTERACT_RADIUS } from './config.js';
 
@@ -59,7 +59,7 @@ describe('shouldRemoveOverlay', () => {
 
 // A scene stub with just the surface AgentSprite's constructor touches: a static physics group
 // whose create() hands back a fake sprite, and an anims registry, so AgentSprite can be built
-// without a real Phaser scene. Same pattern as deskLayer.test.ts's fakeScene(), widened to cover
+// without a real Phaser scene. Same pattern as DeskLayer.test.ts's fakeScene(), widened to cover
 // what AgentSprite additionally needs (physics group, anims, tweens). The agent's position is set
 // to exactly match edgeFor()'s spawn point below, so walkTo()'s initial call finds a distance under
 // 1 and takes its synchronous branch rather than starting a tween scene.tweens.add would have to

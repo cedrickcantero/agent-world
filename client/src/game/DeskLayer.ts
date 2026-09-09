@@ -90,7 +90,7 @@ export class DeskLayer {
       if (existing) existing.apply(d); else this.markers.set(d.id, new DeskMarker(this.scene, d));
       const occupied = isDeskOccupied(d, this.store.state.agents);
       // name and title pass through raw, matching every other overlay.set() call in this codebase
-      // (libraryLayer.ts, agentLayer.ts): Overlay's sinks are textContent/the title property,
+      // (LibraryLayer.ts, AgentLayer.ts): Overlay's sinks are textContent/the title property,
       // both plain text, never innerHTML, so pre-escaping here would show literal `&#39;` etc.
       // instead of the real character. title carries the project's full path, since two projects
       // under different roots can share a directory name and the label is short by design.
