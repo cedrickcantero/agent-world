@@ -19,6 +19,7 @@ import type { VaultTracker } from './vault/vaultTracker.js';
 import type { SessionIndex } from './history/indexer.js';
 import type { EventLog } from './history/eventLog.js';
 import { SendFailure, type AgentController } from './control/types.js';
+import { buildTimeline } from './replay/timeline.js';
 import { writeOwned, readOwned } from './control/owned.js';
 
 /** What to tell a person about a failed send. A SendFailure already carries a sentence written for
@@ -30,6 +31,12 @@ function reasonFor(e: unknown): string {
 }
 
 const ALLOWED_PERMISSION_MODES = new Set(['default', 'acceptEdits', 'plan']);
+
+/** The widest window one replay:timeline request may ask for. A replay is entered from a day bar,
+ *  so a day is the whole of what the client can want, and the cap is what stops a hand-written
+ *  request from walking a month of transcripts (853MB across about a thousand files on the machine
+ *  this was measured on) in a single message handler. */
+const REPLAY_MAX_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 async function isDirectory(path: string): Promise<boolean> {
   try { return (await stat(path)).isDirectory(); } catch { return false; }
@@ -327,6 +334,31 @@ export async function startServer(cfg: Config, store: WorldStore, vault: VaultTr
             sessions: sessionIndex.sessions(),
             unreadable: sessionIndex.unreadable,
           });
+        }
+        if (msg.type === 'replay:timeline') {
+          // Read only, like history:sessions beside it: it reads transcripts already on disk and
+          // writes nothing, so it carries no control token. Answered on the asking socket alone,
+          // for the same reason the index is: a day's timeline is a large message and no other tab
+          // asked for it.
+          if (typeof msg.from !== 'number' || typeof msg.to !== 'number' || !(msg.to > msg.from)) {
+            return send(socket, { type: 'error', message: 'replay:timeline needs a from before a to' });
+          }
+          if (msg.to - msg.from > REPLAY_MAX_WINDOW_MS) {
+            return send(socket, { type: 'error', message: 'replay window is capped at 24 hours' });
+          }
+          const timeline = await buildTimeline({
+            from: msg.from,
+            to: msg.to,
+            sessions: sessionIndex.sessions(),
+            notes: vault.notes(),
+            vaults: vault.vaults(),
+            // The ghosts go through WorldStore's own replay Layout, which is a separate instance
+            // from the live one: seating them anywhere near the live world would move every sprite
+            // in it the moment somebody opened a replay.
+            layout: (agents) => store.layoutFor(agents),
+            claudeHome: cfg.claudeHome,
+          });
+          return send(socket, { type: 'replay:timeline', timeline });
         }
         if (msg.type === 'agent:openTerminal') {
           const agent = store.snapshot().agents.find((a) => a.id === msg.agentId);

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { foldChanges } from '../../src/replay/changes.js';
+import { foldChanges, changeFolder } from '../../src/replay/changes.js';
 
 const T0 = Date.parse('2026-09-01T10:00:00.000Z');
 const at = (offsetSec: number) => new Date(T0 + offsetSec * 1000).toISOString();
@@ -143,5 +143,53 @@ describe('foldChanges', () => {
 
   it('returns nothing for an empty transcript', () => {
     expect(foldChanges('s1', [], notes, WIDE.from, WIDE.to)).toEqual([]);
+  });
+});
+
+describe('changeFolder agrees with foldChanges', () => {
+  // foldChanges is now a thin wrapper over changeFolder (push every line, then finish once), so
+  // this is not testing two independent implementations that happen to match: it is a guard against
+  // the wrapper ever drifting from the thing it wraps, which is the whole risk a push/finish split
+  // introduces. If a future edit touches one and not the other, this is what catches it.
+  //
+  // The scenario below is deliberately busy: a run that collapses (three Reads), a kind change
+  // (into terminal), a library visit through noteIdFor, a run over the SAME note that collapses, a
+  // switch to a different note, an unparseable fragment that must not count as a change, and a tail
+  // that goes idle (a text-only entry) so the null-kind ending is exercised too.
+  const lines = [
+    tool(0, 'Read', { file_path: '/w/a.ts' }),
+    tool(5, 'Read', { file_path: '/w/b.ts' }),
+    tool(9, 'Read', { file_path: '/w/c.ts' }),
+    tool(15, 'Bash', { command: 'npm test' }),
+    tool(20, 'Read', { file_path: '/vaults/v/one.md' }),
+    tool(25, 'Edit', { file_path: '/vaults/v/one.md' }),
+    tool(30, 'Read', { file_path: '/vaults/v/two.md' }),
+    '{ not json',
+    text(40),
+  ];
+
+  it('matches foldChanges over the whole window', () => {
+    const viaFold = foldChanges('s1', lines, notes, WIDE.from, WIDE.to);
+
+    const folder = changeFolder('s1', notes);
+    for (const line of lines) folder.push(line);
+    const viaFolder = folder.finish(WIDE.from, WIDE.to);
+
+    expect(viaFolder).toEqual(viaFold);
+  });
+
+  it('matches foldChanges when the window clamps a pre-window state in', () => {
+    const from = T0 + 12_000;
+    const to = T0 + 3_600_000;
+    const viaFold = foldChanges('s1', lines, notes, from, to);
+
+    const folder = changeFolder('s1', notes);
+    for (const line of lines) folder.push(line);
+    const viaFolder = folder.finish(from, to);
+
+    expect(viaFolder).toEqual(viaFold);
+    // Not a vacuous comparison: this window starts after the first two changes, so there is
+    // something for the clamp to actually carry in.
+    expect(viaFold.length).toBeGreaterThan(0);
   });
 });
