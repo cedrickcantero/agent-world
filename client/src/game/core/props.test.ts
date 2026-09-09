@@ -9,7 +9,7 @@ const noNotes = () => undefined;
 
 const KINDS: readonly ActivityKind[] = ['terminal', 'files', 'search'];
 
-// The room the server actually builds (CUB_W 13 by CUB_H 16, see server/src/layout.ts) and the one
+// The room the server actually builds (CUB_W 13 by CUB_H 16, see server/src/world/layout.ts) and the one
 // the e2e fixture declares (6 by 9, see client/e2e/fixtureServer.ts). Both are run through every
 // geometry test below, because the offsets used to be hand-tuned tile counts that only held for
 // the first: the `search` prop fell BELOW the fixture room's bottom wall and CubicleLayer.drawProps
@@ -39,13 +39,13 @@ describe('propPoint', () => {
 
       // The bounding-box tests above only prove a prop is inside the wall ring, which a prop
       // sitting on the desk or directly on a seat would also satisfy. This test targets the
-      // constraint that actually binds: the server (server/src/layout.ts) seats every session
+      // constraint that actually binds: the server (server/src/world/layout.ts) seats every session
       // starting at the desk's own column and fans further seats to the right and down from there,
       // so the desk's column and everything right of it is seatable ground. The one column the
       // server can never seat anyone in is the strip between the left wall and the desk, so every
       // prop must sit strictly left of the desk's column.
       //
-      // DESK_OFFSET_X below is copied from server/src/layout.ts (DESK_OFFSET_X = 2, the desk's
+      // DESK_OFFSET_X below is copied from server/src/world/layout.ts (DESK_OFFSET_X = 2, the desk's
       // column measured in tiles from the cubicle's left wall) rather than imported, because the
       // client cannot import the server's layout constants; the duplication is deliberate, not an
       // oversight. Deliberately does not assert on the three offsets' actual values: a test that
@@ -118,7 +118,7 @@ describe('standPoint', () => {
         for (let i = 1; i < spans.length; i++) expect(spans[i].min).toBeGreaterThan(spans[i - 1].max);
       });
 
-      // The doorway is always mid-way along the bottom wall (server/src/layout.ts), and the props
+      // The doorway is always mid-way along the bottom wall (server/src/world/layout.ts), and the props
       // are in the left-hand column, so no stand point may ever be standing in the door.
       it('keeps every slot clear of the doorway', () => {
         for (const kind of KINDS) {

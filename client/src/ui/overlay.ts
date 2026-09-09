@@ -30,7 +30,7 @@ export class Overlay {
   // Every sink this class writes to -- name/bubble via textContent, title via the native
   // `element.title` property, cls via className -- is a plain DOM text sink, never innerHTML, so
   // none of it interprets markup. Callers must pass raw strings, not pre-escaped ones: a value run
-  // through an HTML escaper (e.g. `esc()` from ui/format.ts) would show its escaped entities
+  // through an HTML escaper (e.g. `esc()` from ui/core/format.ts) would show its escaped entities
   // literally on screen (`&#39;` instead of `'`), since textContent/property assignment never
   // decodes them back.
   private items = new Map<string, { item: OverlayItem; el: HTMLDivElement; name: HTMLDivElement; bubble: HTMLDivElement }>();

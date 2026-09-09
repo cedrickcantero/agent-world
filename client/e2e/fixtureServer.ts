@@ -29,7 +29,7 @@ const state: WorldState = {
   // not need to sit inside this room for the walk itself to work.
   //
   // 6 by 9 is deliberately SMALLER than the only room the server ever emits (CUB_W 13 by CUB_H 16,
-  // server/src/layout.ts), and it stays that way on purpose. props.ts used to place its furniture
+  // server/src/world/layout.ts), and it stays that way on purpose. props.ts used to place its furniture
   // at hand-tuned tile counts measured against the server's height alone, which put this room's
   // `search` prop below its own bottom wall, where CubicleLayer duly drew it. The offsets are now
   // fractions of the room's interior, so any size works; this fixture is the second size that

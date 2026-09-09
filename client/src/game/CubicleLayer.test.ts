@@ -10,7 +10,7 @@ const cubicle = (over: Partial<Cubicle> = {}): Cubicle => ({ projectId: '/w/p1',
 const desk = (over: Partial<Desk> = {}): Desk => ({ id: '/w/p1', name: 'p1', path: '/w/p1', position: { x: 128, y: 192 }, ...over });
 
 describe('nameplatePoint', () => {
-  // The doorway is always on the bottom wall (server/src/layout.ts), so the top wall is the only
+  // The doorway is always on the bottom wall (server/src/world/layout.ts), so the top wall is the only
   // edge guaranteed to be unbroken and facing the corridor.
   it('centres the plate on the top wall of the room', () => {
     expect(nameplatePoint(cubicle())).toEqual({ x: (2 + 13 / 2) * 32, y: (4 + 0.5) * 32 });

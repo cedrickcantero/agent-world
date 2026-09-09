@@ -393,7 +393,7 @@ props inside a single second, so an activity has to hold for `SETTLE_MS` before 
 the room for, and once it stops the sprite lingers at the prop for `RETURN_MS` rather than walking
 home and straight back out for a one line reply sandwiched between two calls of the same tool. Both
 are two second multiples (`SETTLE_MS` is 2 seconds, `RETURN_MS` is 4) and both are exported from
-`client/src/game/props.ts`, the one place that owns them.
+`client/src/game/core/props.ts`, the one place that owns them.
 
 Two sessions in one repository share a cubicle, and so does every subagent, which inherits its
 parent's working directory. They do not share a pixel: each agent claims a place to stand in its own

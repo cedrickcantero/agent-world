@@ -2,8 +2,8 @@ import type { Agent } from '@agent-world/shared';
 import type { Store } from '../state/store.js';
 import { esc, shortModel, uptime } from './core/format.js';
 import { bubbleFor } from '../game/AgentSprite.js';
-import type { PermissionStore } from './permissions.js';
-import { summarizePermission, summarizePermissionFull } from './permissions.js';
+import type { PermissionStore } from './core/permissions.js';
+import { summarizePermission, summarizePermissionFull } from './core/permissions.js';
 
 const TASK_GLYPHS: Record<string, string> = { pending: '☐', in_progress: '▶', completed: '☑' };
 // Falls back to a sensible glyph for a status the client does not recognize, instead of

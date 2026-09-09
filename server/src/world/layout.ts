@@ -235,11 +235,11 @@ export class Layout {
 
     // Seat every matching session at its desk. The first one gets the desk itself; the rest fan
     // off it, because seating them all at the same point made every session after the first
-    // unreachable: pickNearest (client/src/game/agentLayer.ts) breaks an exact tie in favour of
+    // unreachable: pickNearest (client/src/game/AgentLayer.ts) breaks an exact tie in favour of
     // the first sprite, so the second could never be highlighted, opened, read or messaged, and
     // its name label sat exactly under the first's. Two terminals in one repository is ordinary.
     // Desk seats are keyed by project path (see seatsFor above), and projects are no longer fixed
-    // at boot now that they are discovered live (server/src/projectWatcher.ts): a project that
+    // at boot now that they are discovered live (server/src/projects/projectWatcher.ts): a project that
     // has since gone away leaves its seats entry with nothing left that could ever match it, so it
     // would sit here forever, one more entry for every project the process has ever seen across
     // its whole lifetime. Dropping entries whose desk is not among the ones this call was given

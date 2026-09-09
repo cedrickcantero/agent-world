@@ -117,7 +117,7 @@ class CubicleWalls {
 /**
  * Where a cubicle's nameplate hangs: centred on its top wall, which is the one edge of the ring
  * that always faces the corridor above rather than the doorway (the doorway is always on the
- * bottom wall, see server/src/layout.ts). Returned as a world point so the caller can hand it
+ * bottom wall, see server/src/world/layout.ts). Returned as a world point so the caller can hand it
  * straight to Overlay.set, which projects world to screen itself.
  */
 export function nameplatePoint(cubicle: Cubicle): { x: number; y: number } {

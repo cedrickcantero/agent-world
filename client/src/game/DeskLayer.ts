@@ -23,7 +23,7 @@ const DESK_DEPTH = 3;
 
 // Pure decision behind DeskLayer's occupied/idle read, extracted so it is testable without
 // Phaser. A desk reads as occupied when a live *session* agent's cwd equals its project path --
-// the same match server/src/layout.ts uses to seat that session at the desk instead of a group
+// the same match server/src/world/layout.ts uses to seat that session at the desk instead of a group
 // slot, so the client's read of "occupied" always agrees with where the layout actually put the
 // character. A subagent's cwd is deliberately not checked: only a session gets seated at a desk.
 export function isDeskOccupied(desk: Pick<Desk, 'path'>, agents: readonly Pick<Agent, 'kind' | 'cwd'>[]): boolean {

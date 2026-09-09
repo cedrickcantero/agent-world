@@ -15,7 +15,7 @@ export const RETURN_MS = 4000;
 
 // Which column of the room the furniture stands in, in tiles from the cubicle's left wall. The
 // binding constraint is not the wall ring or the desk on their own, it is the seat grid: the
-// server (server/src/layout.ts) seats every session, the desk itself included, starting at the
+// server (server/src/world/layout.ts) seats every session, the desk itself included, starting at the
 // desk's own column (DESK_OFFSET_X = 2 tiles in from the left wall) and fans further seats to the
 // right and down from there in SEAT_CELL_W/H steps. That means the one column of the room the
 // server can never place a seat in is the strip between the left wall and the desk: tile index 1,
@@ -75,7 +75,7 @@ export function propPoint(cubicle: Cubicle, kind: ActivityKind): Position {
 // messaged while both were there, and its overlay label sat exactly under the first's. A parent
 // running Bash while its subagent runs Bash is the ordinary subagent flow, not an edge case.
 //
-// This is precisely the defect server/src/layout.ts spends forty lines of comment and its whole
+// This is precisely the defect server/src/world/layout.ts spends forty lines of comment and its whole
 // SEAT_CELL_W/SEAT_CELL_H design preventing for SEATS, and the fix is the same shape: give each
 // agent its own point near the thing it is using. Two differences from the server's version, both
 // forced by where the props are:
@@ -147,7 +147,7 @@ export function shelfStandPoint(shelf: Position, slot: number): Position {
 }
 
 /**
- * The stand slot an agent holds in one room, in the sticky shape server/src/layout.ts uses for
+ * The stand slot an agent holds in one room, in the sticky shape server/src/world/layout.ts uses for
  * desk seats: an id keeps its slot for as long as it is in the table, so a neighbour arriving or
  * leaving never shuffles anybody else onto a different point. Mutates `slots`, exactly as
  * Layout.assignAgents mutates its own DeskSeats.seats, and is the only writer of it.

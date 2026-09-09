@@ -15,7 +15,7 @@ const proj = (name: string, path: string) => ({ id: path, name, path });
 
 // Which literal tile a raw pixel coordinate falls in, tile k spanning [k*TILE, (k+1)*TILE). Used
 // instead of dividing a pixel position by TILE and comparing against a tile-center-relative
-// offset: the seat fan (server/src/layout.ts) steps in half tiles, so an agent's pixel position is
+// offset: the seat fan (server/src/world/layout.ts) steps in half tiles, so an agent's pixel position is
 // not always a tile center, and a center-relative comparison put a point exactly on a wall tile's
 // own left edge on the wrong side of a strict `<`.
 const tileIndexOf = (v: number) => Math.floor(v / TILE);
@@ -199,7 +199,7 @@ describe('Layout', () => {
   // Regression, phase 1 guarantee: two terminals open in the same repository is the ordinary case
   // on this machine. Before the desk work every session got its own slot; seating every matching
   // session at the desk with no occupancy tracking collapsed them onto one point, which also made
-  // the second unreachable (pickNearest in agentLayer.ts breaks an exact tie in favour of the
+  // the second unreachable (pickNearest in AgentLayer.ts breaks an exact tie in favour of the
   // first sprite, so the second could never be highlighted, opened, read or messaged).
   it('fans a second and a third session sharing one project cwd around the desk instead of stacking them', () => {
     const l = new Layout();
@@ -344,7 +344,7 @@ describe('Layout', () => {
   });
 
   // A cubicle is a fixed-size room; the seat fan that puts extra concurrent sessions at one desk
-  // (SEAT_DX/SEAT_DY in server/src/layout.ts) is not itself bounded by session count, so it has to
+  // (SEAT_DX/SEAT_DY in server/src/world/layout.ts) is not itself bounded by session count, so it has to
   // be wrapped to stay inside the room instead. 12 sessions is comfortably past both the room's
   // naive capacity along the old unwrapped diagonal (the 12th session used to land exactly on the
   // right wall) and the "two terminals is ordinary" case this codebase otherwise expects.
@@ -393,7 +393,7 @@ describe('Layout', () => {
 
   // Before live discovery, the project list was fixed at boot, so deskSeats (one entry per
   // project path, see seatsFor) was bounded by however many projects the server started with.
-  // Once projects can appear and disappear on their own (server/src/projectWatcher.ts), an
+  // Once projects can appear and disappear on their own (server/src/projects/projectWatcher.ts), an
   // unpruned deskSeats would grow by one entry for every project the process ever saw across its
   // whole lifetime, never shrinking. Reaching into the private field with `as any` here is the
   // same pattern the rest of this suite would use if it needed to -- there is no public way to

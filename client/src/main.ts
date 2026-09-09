@@ -7,7 +7,7 @@ import { Overlay } from './ui/overlay.js';
 import { TopBar } from './ui/topbar.js';
 import { Panel } from './ui/panel.js';
 import { LaunchPanel } from './ui/launchPanel.js';
-import { PermissionStore } from './ui/permissions.js';
+import { PermissionStore } from './ui/core/permissions.js';
 import { followLaunch } from './state/followLaunch.js';
 import { RosterPanel } from './ui/roster.js';
 import { HistoryPanel } from './ui/history.js';

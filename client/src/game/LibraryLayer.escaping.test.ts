@@ -78,7 +78,7 @@ describe('LibraryLayer label/title escaping', () => {
 
 // Real-world trigger: two or more configured projects grow the server's dividerX past its phase 4
 // minimum (23), which moves the library column with it (dividerX + LIBRARY_GAP, see
-// server/src/layout.ts). relabel() used to pass a module-level `LIB_X = 25` constant to
+// server/src/world/layout.ts). relabel() used to pass a module-level `LIB_X = 25` constant to
 // computeLibraryLabels() instead of deriving it from the current map state, which only agreed
 // with the server by coincidence at zero or one configured projects: with more, the shelves (laid
 // out by the server, at their true position) moved but the vault sign stayed behind at tile 25,

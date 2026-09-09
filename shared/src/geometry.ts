@@ -1,7 +1,7 @@
 /**
  * The one copy of the world's grid geometry. It was duplicated three ways before: `TILE` in
- * server/src/layout.ts, `TILE` again in client/src/game/config.ts, and `DESK_SPACING = 64` in
- * client/src/game/deskLayer.ts, which is just the slot width in pixels written out by hand. The
+ * server/src/world/layout.ts, `TILE` again in client/src/game/config.ts, and `DESK_SPACING = 64` in
+ * client/src/game/DeskLayer.ts, which is just the slot width in pixels written out by hand. The
  * server places things on this grid and the client measures label widths against it, so the two
  * have to agree exactly or desk labels get a width cap sized to a spacing the desks do not have.
  */
@@ -17,7 +17,7 @@ export const SLOT_SPACING = SLOT_W * TILE;
 
 /**
  * Tiles between the divider wall and the library's first shelf column. The server places the
- * library at `dividerX + LIBRARY_GAP` (see server/src/layout.ts), and the divider itself moves
+ * library at `dividerX + LIBRARY_GAP` (see server/src/world/layout.ts), and the divider itself moves
  * when the office cubicle block grows past its minimum width, so the library column is not a
  * fixed tile index the client can hardcode: it must be computed from the server-supplied
  * `dividerX` on every layout, the same way the server computes it. Duplicating this as a client

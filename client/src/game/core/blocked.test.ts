@@ -7,7 +7,7 @@ import { blockedTiles } from './blocked.js';
 // which would make the border-vs-cubicle tests below indistinguishable from each other.
 const map: MapDimensions = { width: 60, height: 40, dividerX: 40 };
 
-// Same shape server/src/layout.ts actually produces: doorX = cx + floor(CUB_W / 2), doorY the
+// Same shape server/src/world/layout.ts actually produces: doorX = cx + floor(CUB_W / 2), doorY the
 // bottom wall row (cy + CUB_H - 1). Values below are a real 13x16 cubicle sitting a few tiles
 // inside the floor, well clear of the border and the divider so the two blocked sets in these
 // tests never overlap by accident.
