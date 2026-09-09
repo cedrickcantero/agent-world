@@ -12,6 +12,16 @@ export class WorldStore extends EventEmitter {
   // only change when notes change, so it is cached and invalidated by note events alone.
   private graphCache: { links: NoteLink[]; vaults: Vault[] } | null = null;
 
+  /**
+   * A Layout used only for replay, never for the live world.
+   *
+   * Layout is stateful: it carries groups, deskSeats and noteIndexCache across calls and assign()
+   * mutates them. Laying a replay set out on the live instance would therefore reassign LIVE
+   * agents' seats, and every sprite in the world would jump the moment somebody opened a replay.
+   * A second instance costs one object and removes that entire class of bug.
+   */
+  private replayLayout = new Layout();
+
   constructor(
     private readonly agents: AgentTracker,
     private readonly vault: VaultTracker,
@@ -35,6 +45,17 @@ export class WorldStore extends EventEmitter {
   private graph(): { links: NoteLink[]; vaults: Vault[] } {
     if (!this.graphCache) this.graphCache = { links: this.vault.links(), vaults: this.vault.vaults() };
     return this.graphCache;
+  }
+
+  /**
+   * Positions an arbitrary agent set on today's rooms, without touching the live world.
+   *
+   * Today's rooms on purpose: cubicles come from projects, which change rarely, so a past day is
+   * replayed in the present office and a project created since then simply has an empty room.
+   * Reconstructing the historical project set is possible and does not earn its cost.
+   */
+  layoutFor(agents: Agent[]): Agent[] {
+    return this.replayLayout.assign(agents, this.vault.notes(), this.vault.vaults(), this.projects).agents;
   }
 
   /**
