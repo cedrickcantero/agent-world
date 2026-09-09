@@ -18,7 +18,7 @@ describe('Overlay.set', () => {
   // Regression test: a note filename containing an apostrophe produces a folder
   // label built from a name containing an apostrophe. name/title are DOM text sinks (textContent
   // and the title property), which never interpret markup, so a caller must pass the raw string --
-  // passing it through an HTML escaper first (as an earlier version of libraryLayer.ts's relabel()
+  // passing it through an HTML escaper first (as an earlier version of LibraryLayer.ts's relabel()
   // did) makes the escaped entities show up literally on screen instead of the real characters.
   it('renders name and title raw: markup-special characters reach the DOM unchanged, not HTML-escaped', () => {
     const root = newRoot();

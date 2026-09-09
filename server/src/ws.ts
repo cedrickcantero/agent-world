@@ -14,7 +14,7 @@ import type { WebSocket } from 'ws';
 // (this repo's suites, the Playwright fixture, curl) exactly as in phase 1.
 import { CONTROL_MESSAGE_TYPES, type ClientMessage, type ServerMessage, type WorldEvent } from '@agent-world/shared';
 import { allowedOrigins, isLoopbackHost, type Config } from './config.js';
-import type { WorldStore } from './world.js';
+import type { WorldStore } from './world/world.js';
 import type { VaultTracker } from './vault/vaultTracker.js';
 import type { SessionIndex } from './history/indexer.js';
 import type { EventLog } from './history/eventLog.js';

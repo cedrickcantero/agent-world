@@ -1,7 +1,7 @@
 import type { Agent, WorldEvent } from '@agent-world/shared';
 import type { Store } from '../state/store.js';
-import { rankAgents } from './rank.js';
-import { esc } from './format.js';
+import { rankAgents } from './core/rank.js';
+import { esc } from './core/format.js';
 
 /** What a row says after the agent's name. Pure, so the wording is testable without the DOM, and
  *  deliberately not the event kind: 'turn:ended' is a protocol token, not something a person reads. */

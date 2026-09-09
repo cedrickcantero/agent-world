@@ -1,11 +1,11 @@
 import { loadConfig } from './config.js';
 import { AgentTracker } from './claude/agentTracker.js';
 import { discoverVaults } from './vault/discover.js';
-import { discoverProjects } from './projects.js';
-import { ProjectWatcher } from './projectWatcher.js';
-import type { ProjectInput } from './layout.js';
+import { discoverProjects } from './projects/projects.js';
+import { ProjectWatcher } from './projects/projectWatcher.js';
+import type { ProjectInput } from './world/layout.js';
 import { VaultTracker } from './vault/vaultTracker.js';
-import { WorldStore } from './world.js';
+import { WorldStore } from './world/world.js';
 import { startServer } from './ws.js';
 import { SessionIndex } from './history/indexer.js';
 import { EventLog } from './history/eventLog.js';

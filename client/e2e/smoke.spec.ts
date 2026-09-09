@@ -20,7 +20,7 @@ async function openAgentPanel(page: Page) {
   // The fixture refuses an unsigned control message, same as the real server, and both callers of
   // this helper go on to send one. The token arrives asynchronously after the socket opens.
   await page.waitForFunction(() => (window as any).__app?.net?.hasToken?.() === true);
-  // The agent's overlay label is middle-truncated for display (truncateName in agentLayer.ts,
+  // The agent's overlay label is middle-truncated for display (truncateName in AgentLayer.ts,
   // head 8 / tail 4 chars): 'fixture-agent' is 13 chars, one over the 12-char threshold, so it
   // renders as 'fixture-…gent'. Assert the truncated form actually shown, not the raw name.
   await expect(page.locator('.ov .name', { hasText: 'fixture-…gent' })).toBeVisible();
@@ -60,7 +60,7 @@ test('note links walk you to the shelf and render the body', async ({ page }) =>
   // reads) before calling it, since that build happens once the scene finishes creating and the
   // snapshot has synced, which is not guaranteed the instant goto() resolves. Checking the shelf
   // map directly, rather than waiting for the note's overlay label to become visible: the library
-  // focus radius (see libraryLayer.ts's notesInFocus/LIBRARY_FOCUS_RADIUS) only shows a note's
+  // focus radius (see LibraryLayer.ts's notesInFocus/LIBRARY_FOCUS_RADIUS) only shows a note's
   // name once the avatar is near it, and the avatar spawns far from this fixture's one note, so
   // the label is never shown at all before walkToNote's own glide brings the avatar close.
   await page.waitForFunction(() => {

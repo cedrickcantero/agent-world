@@ -10,15 +10,15 @@ export const INTERACT_RADIUS = 48;
 // scale (176-288 notes, 2271 wikilink lines in the largest vault) by showing only the connections
 // between notes actually near the avatar, not every distant note a nearby hub happens to mention.
 // Not used for note *names* any more -- see NOTE_NAME_CAP below and selectVisibleNoteNames() in
-// libraryLayer.ts: real note titles are sentences (not short ids), so a radius wide enough to
+// LibraryLayer.ts: real note titles are sentences (not short ids), so a radius wide enough to
 // show more than about two names in a dense row smears them together regardless of how tight it
-// is. See notesInFocus() in libraryLayer.ts.
+// is. See notesInFocus() in LibraryLayer.ts.
 export const LIBRARY_FOCUS_RADIUS = 260;
 // Hard ceiling on how many shelf *names* (not links) can be visible at once: the currently
 // highlighted shelf, the open panel's note (if any), and the nearest others up to this count.
 // Unlike LIBRARY_FOCUS_RADIUS, this is not a distance -- it is a count, so a dense row can never
 // smear no matter how close together its shelves are or where the avatar stands. See
-// selectVisibleNoteNames() in libraryLayer.ts.
+// selectVisibleNoteNames() in LibraryLayer.ts.
 export const NOTE_NAME_CAP = 4;
 export const ZOOM_MIN = 0.75;
 export const ZOOM_MAX = 2;

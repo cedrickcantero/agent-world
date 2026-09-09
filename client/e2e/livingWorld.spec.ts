@@ -1,6 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { TILE, type ActivityKind } from '@agent-world/shared';
-import { SETTLE_MS, RETURN_MS } from '../src/game/props.js';
+import { SETTLE_MS, RETURN_MS } from '../src/game/core/props.js';
 
 // The fixture agent's own seat (fixtureServer.ts's FIXTURE_AGENT_ID entry, tile 2,4), restated here
 // rather than read off the page on the fly: AgentSprite spawns at the room's edge and tweens in to
@@ -86,7 +86,7 @@ test.describe('living world motion', () => {
     // round trip after the send, so all it can honestly say is that the agent was still in its
     // chair a moment after the activity landed -- with SETTLE_MS set to zero the walk would still
     // be a tween of up to 2500ms and this read would still find the sprite here. SETTLE_MS itself
-    // is pinned by the unit tests in props.test.ts and agentLayer.test.ts, at both edges of the
+    // is pinned by the unit tests in props.test.ts and AgentLayer.test.ts, at both edges of the
     // window and against a clock the test owns. What this spec is for is the thing no unit test
     // can see: that a real page, driven by a real websocket, actually moves the sprite.
     expect(await agentSpritePos(page)).toEqual(seat);
@@ -106,7 +106,7 @@ test.describe('living world motion', () => {
     // Still out at the prop. The mirror of the read above, and honest about the same limit: this
     // does not demonstrate RETURN_MS. Even with RETURN_MS set to zero the walk home is a tween of
     // up to 2500ms (AgentSprite.walkTo), so the sprite would be nowhere near its seat at this
-    // instant either way. The linger's actual timing is pinned by agentLayer.test.ts, which drives
+    // instant either way. The linger's actual timing is pinned by AgentLayer.test.ts, which drives
     // the clock directly. Kept because it is still worth knowing that a withdrawal does not
     // teleport the sprite home.
     expect(distanceFrom(await agentSpritePos(page), seat)).toBeGreaterThan(MOVED_THRESHOLD);

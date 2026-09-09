@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import WebSocket from 'ws';
 import { AgentTracker } from '../src/claude/agentTracker.js';
 import { VaultTracker } from '../src/vault/vaultTracker.js';
-import { WorldStore } from '../src/world.js';
+import { WorldStore } from '../src/world/world.js';
 import { startServer } from '../src/ws.js';
 import { SessionIndex } from '../src/history/indexer.js';
 import { EventLog } from '../src/history/eventLog.js';

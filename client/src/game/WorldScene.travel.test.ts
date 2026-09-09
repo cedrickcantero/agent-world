@@ -78,7 +78,7 @@ describe('WorldScene.travelTo', () => {
   });
 
   // The second half of the same promise, and the reason it went stale: agents no longer stay in
-  // their chairs while they work, they cross the room to a prop (client/src/game/props.ts). The
+  // their chairs while they work, they cross the room to a prop (client/src/game/core/props.ts). The
   // props are about 130px from the seat and INTERACT_RADIUS is 48, so routing to the seat walked
   // you to a chair with nothing in range -- the panel still opened, so it degraded rather than
   // failed, which is exactly why nothing noticed.

@@ -22,7 +22,7 @@ describe('shouldDrawLink', () => {
 
 // A fake Phaser graphics object that records every lineBetween call, so LinkLayer.redraw's
 // filtering can be asserted end to end without a real scene -- same pattern as
-// libraryLayer.escaping.test.ts's fakeScene().
+// LibraryLayer.escaping.test.ts's fakeScene().
 function fakeScene() {
   const calls: [number, number, number, number][] = [];
   const graphics: any = {

@@ -39,7 +39,7 @@ html, body { margin: 0; height: 100%; background: #07080c; color: #cfd3dc; font-
 .ov.label-item .name, .ov.sign-item .name { pointer-events: auto; }
 /* A shelf's name is now shown only for the currently highlighted shelf, the open panel's note
    and its cap-limited nearest neighbours (see NOTE_NAME_CAP/selectVisibleNoteNames in
-   config.ts/libraryLayer.ts), which are frequently immediately adjacent shelves on the same row.
+   config.ts/LibraryLayer.ts), which are frequently immediately adjacent shelves on the same row.
    Real note titles are sentences ("Account takeover prevention"), not short ids, and on-screen
    shelf spacing scales with the camera's zoom (TILE * zoom), so a *fixed* pixel cap here is only
    safe at the one zoom it happened to be measured against: at the default 1.5x zoom, 48px spacing,

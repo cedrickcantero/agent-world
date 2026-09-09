@@ -1,5 +1,5 @@
 import type { Store } from '../state/store.js';
-import { esc } from './format.js';
+import { esc } from './core/format.js';
 
 // Pure decision behind the stale-filter reset, extracted so it is testable without the DOM: when
 // the selected project disappears from the agent list (its last agent exited), the dropdown must

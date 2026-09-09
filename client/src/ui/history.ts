@@ -1,8 +1,8 @@
 import type { SessionSummary, WorldEvent } from '@agent-world/shared';
 import type { Store } from '../state/store.js';
 import { describeEvent, agoLabel } from './roster.js';
-import { durationLabel, matchesQuery, perDay, perProject, sessionLabel, whenLabel } from './historyData.js';
-import { capLinks, esc } from './format.js';
+import { durationLabel, matchesQuery, perDay, perProject, sessionLabel, whenLabel } from './core/historyData.js';
+import { capLinks, esc } from './core/format.js';
 import { EVENT_MAX } from '../state/eventStore.js';
 
 type Tab = 'sessions' | 'events' | 'stats';

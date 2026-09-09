@@ -1,13 +1,13 @@
 import Phaser from 'phaser';
 import { TILE, type Cubicle, type MapDimensions } from '@agent-world/shared';
-import { blockedTiles } from './blocked.js';
-import type { Tile } from './pathfinding.js';
+import { blockedTiles } from './core/blocked.js';
+import type { Tile } from './core/pathfinding.js';
 import type { Avatar } from './Avatar.js';
 import { isTextEntryFocused } from '../ui/textEntry.js';
 import { WALK_SPEED } from './config.js';
 
 /** World pixel point to the tile it sits in. Positions from the server are tile centres (see
- * shared/src/geometry.ts and server/src/layout.ts's `center()`), so this is exact, not a rounding
+ * shared/src/geometry.ts and server/src/world/layout.ts's `center()`), so this is exact, not a rounding
  * guess. */
 export function tileForWorldPoint(x: number, y: number): Tile {
   return { x: Math.floor(x / TILE), y: Math.floor(y / TILE) };

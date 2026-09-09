@@ -1,7 +1,7 @@
 import type { Store, StoreEvent, Sender } from '../state/store.js';
 import { renderAgentPanel } from './agentPanel.js';
 import { renderNotePanel } from './notePanel.js';
-import { PermissionStore } from './permissions.js';
+import { PermissionStore } from './core/permissions.js';
 
 export type Target = { kind: 'agent'; id: string } | { kind: 'note'; id: string } | null;
 

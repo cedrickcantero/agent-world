@@ -4,18 +4,18 @@ import { FRAME_H, FRAME_W, INTERACT_RADIUS, ZOOM_DEFAULT, ZOOM_MAX, ZOOM_MIN } f
 import { Avatar } from './Avatar.js';
 import type { Store } from '../state/store.js';
 import type { Overlay } from '../ui/overlay.js';
-import { AgentLayer } from './agentLayer.js';
-import { LibraryLayer } from './libraryLayer.js';
-import { DeskLayer } from './deskLayer.js';
-import { CubicleLayer } from './cubicleLayer.js';
-import { blockedTiles } from './blocked.js';
+import { AgentLayer } from './AgentLayer.js';
+import { LibraryLayer } from './LibraryLayer.js';
+import { DeskLayer } from './DeskLayer.js';
+import { CubicleLayer } from './CubicleLayer.js';
+import { blockedTiles } from './core/blocked.js';
 import { WalkDriver, pathfindingBlockedTiles, tileForWorldPoint } from './clickToMove.js';
-import { findPath } from './pathfinding.js';
-import { travelPlan } from './travel.js';
-import { EDGE_DWELL_MS, EDGE_SPEED, dragPanDelta, edgePanDirection } from './cameraPan.js';
+import { findPath } from './core/pathfinding.js';
+import { travelPlan } from './core/travel.js';
+import { EDGE_DWELL_MS, EDGE_SPEED, dragPanDelta, edgePanDirection } from './core/cameraPan.js';
 import { AgentSprite } from './AgentSprite.js';
 import { ShelfSprite } from './ShelfSprite.js';
-import { chooseInteractionTarget } from './interaction.js';
+import { chooseInteractionTarget } from './core/interaction.js';
 import type { Panel, Target } from '../ui/panel.js';
 import { Minimap } from './Minimap.js';
 import { isTextEntryFocused } from '../ui/textEntry.js';
@@ -101,7 +101,7 @@ export class WorldScene extends Phaser.Scene {
     this.deskLayer = new DeskLayer(this, this.store, this.overlay);
     // Purely visual, like DeskLayer above: no physics group and no collider of its own. Collision
     // for a cubicle wall comes from the tilemap built in buildMap() below, which marks the same
-    // tiles blocked via blockedTiles() -- see cubicleLayer.ts's own doc for why.
+    // tiles blocked via blockedTiles() -- see CubicleLayer.ts's own doc for why.
     this.cubicleLayer = new CubicleLayer(this, this.store, this.overlay);
     // The minimap draws each agent where its SPRITE is, not where the layout seated it: see the
     // Minimap constructor. Read through the layer's sprite map on demand rather than mirrored into

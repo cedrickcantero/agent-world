@@ -4,7 +4,7 @@ import WebSocket from 'ws';
 import { CONTROL_MESSAGE_TYPES, type Agent, type Note, type Vault, type WorldEvent } from '@agent-world/shared';
 import type { Config } from '../../src/config.js';
 import type { AgentController } from '../../src/control/types.js';
-import { WorldStore } from '../../src/world.js';
+import { WorldStore } from '../../src/world/world.js';
 import { startServer } from '../../src/ws.js';
 import { SessionIndex } from '../../src/history/indexer.js';
 import { EventLog } from '../../src/history/eventLog.js';
