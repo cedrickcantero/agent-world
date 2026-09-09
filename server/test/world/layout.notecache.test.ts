@@ -6,13 +6,13 @@ import type { Agent, Note, Vault } from '@agent-world/shared';
 // see paths.ts) once per distinct set of notes/vaults, not once per assign() call. vi.importActual
 // keeps the real implementation underneath, so every existing behavior (including the symlink
 // resolution layout.activity.test.ts already covers) is unchanged; only the call count is spied on.
-vi.mock('../src/paths.js', async () => {
-  const actual = await vi.importActual<typeof import('../src/paths.js')>('../src/paths.js');
+vi.mock('../../src/paths.js', async () => {
+  const actual = await vi.importActual<typeof import('../../src/paths.js')>('../../src/paths.js');
   return { ...actual, pathKey: vi.fn(actual.pathKey) };
 });
 
-import { pathKey } from '../src/paths.js';
-import { Layout } from '../src/world/layout.js';
+import { pathKey } from '../../src/paths.js';
+import { Layout } from '../../src/world/layout.js';
 
 const pathKeyMock = pathKey as unknown as ReturnType<typeof vi.fn>;
 

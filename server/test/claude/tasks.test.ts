@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { mkdtemp, mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { readTasks } from '../src/claude/tasks.js';
+import { readTasks } from '../../src/claude/tasks.js';
 
 describe('readTasks', () => {
   it('reads tasks sorted by numeric id and ignores lock files', async () => {

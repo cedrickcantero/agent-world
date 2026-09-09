@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
-import { CompositeController } from '../src/control/composite.js';
-import type { AgentController, LaunchRequest } from '../src/control/types.js';
+import { CompositeController } from '../../src/control/composite.js';
+import type { AgentController, LaunchRequest } from '../../src/control/types.js';
 
 /** A stub AgentController, standing in for the SDK adapter (the "owned" side of the composite). */
 function makeOwned(ownedIdsList: string[]): AgentController {

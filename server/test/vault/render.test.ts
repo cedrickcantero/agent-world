@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { isLocalImageSrc, isSafeHref, renderBody } from '../src/vault/render.js';
+import { isLocalImageSrc, isSafeHref, renderBody } from '../../src/vault/render.js';
 
 describe('renderBody', () => {
   const resolve = (t: string) => (t === 'Factory55' ? 'Notes/wiki/entities/Factory55' : null);

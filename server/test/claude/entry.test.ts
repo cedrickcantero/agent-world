@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { parseEntry, summarizeToolUse, toTailLines } from '../src/claude/entry.js';
-import * as L from './fixtures/lines.js';
+import { parseEntry, summarizeToolUse, toTailLines } from '../../src/claude/entry.js';
+import * as L from '../fixtures/lines.js';
 
 describe('parseEntry', () => {
   it('parses an assistant tool_use line', () => {

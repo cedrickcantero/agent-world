@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { readRegistry, isPidAlive } from '../src/claude/registry.js';
+import { readRegistry, isPidAlive } from '../../src/claude/registry.js';
 
 describe('readRegistry', () => {
   it('reads live entries and skips dead pids, key files, and junk', async () => {

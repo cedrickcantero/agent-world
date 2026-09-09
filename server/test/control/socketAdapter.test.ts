@@ -5,7 +5,7 @@ import { chmodSync, existsSync, unlinkSync, writeFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { SocketAdapter, isPeerRefusal } from '../src/control/socketAdapter.js';
+import { SocketAdapter, isPeerRefusal } from '../../src/control/socketAdapter.js';
 
 // SAFETY: every socket used here is bound by this test, in a throwaway
 // temp directory it created and removes afterwards. Nothing here ever

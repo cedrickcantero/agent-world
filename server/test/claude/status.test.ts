@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
-import { deriveStatus } from '../src/claude/status.js';
-import { parseEntry } from '../src/claude/entry.js';
-import * as L from './fixtures/lines.js';
+import { deriveStatus } from '../../src/claude/status.js';
+import { parseEntry } from '../../src/claude/entry.js';
+import * as L from '../fixtures/lines.js';
 
 const base = { firstPromptSeen: true, quietMs: 0, alive: true, idleAfterMs: 120000 };
 

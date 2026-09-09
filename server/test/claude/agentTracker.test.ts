@@ -1,8 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import { join } from 'node:path';
-import { AgentTracker } from '../src/claude/agentTracker.js';
-import * as L from './fixtures/lines.js';
-import { makeClaudeHome, writeSession, appendSession, writeSubagent, writeRegistry, FIXTURE_PROC_START } from './fixtures/claudeHome.js';
+import { AgentTracker } from '../../src/claude/agentTracker.js';
+import * as L from '../fixtures/lines.js';
+import { makeClaudeHome, writeSession, appendSession, writeSubagent, writeRegistry, FIXTURE_PROC_START } from '../fixtures/claudeHome.js';
 
 const T0 = Date.parse('2026-09-02T01:33:00.000Z');
 const CWD = '/Users/me/Workspace/warehouse-tools';

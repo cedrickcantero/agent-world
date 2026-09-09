@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { EventEmitter } from 'node:events';
 import type { Agent, Note, ServerMessage, Vault } from '@agent-world/shared';
-import { WorldStore } from '../src/world/world.js';
+import { WorldStore } from '../../src/world/world.js';
 
 class FakeAgents extends EventEmitter { parseFailures = 0; list: Agent[] = []; agents() { return this.list; } }
 class FakeVault extends EventEmitter {

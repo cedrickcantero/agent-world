@@ -2,7 +2,7 @@ import { describe, it, expect, afterEach } from 'vitest';
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { VaultTracker } from '../src/vault/vaultTracker.js';
+import { VaultTracker } from '../../src/vault/vaultTracker.js';
 
 async function makeVault(name: string) {
   const root = await mkdtemp(join(tmpdir(), 'vault-'));

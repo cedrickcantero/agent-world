@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { activityFrom } from '../src/claude/activity.js';
-import type { Entry } from '../src/claude/entry.js';
+import { activityFrom } from '../../src/claude/activity.js';
+import type { Entry } from '../../src/claude/entry.js';
 
 // The only Entry shape that can carry a tool. `at` and `blocks` are all activityFrom reads.
 const assistant = (toolName: string, toolInput: unknown): Entry =>

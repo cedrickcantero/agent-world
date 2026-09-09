@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { SdkAdapter } from '../src/control/sdkAdapter.js';
+import { SdkAdapter } from '../../src/control/sdkAdapter.js';
 
 // A fake query() that records what it was called with and lets the test drive the stream.
 function makeFakeQuery() {

@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { mkdtemp, writeFile, mkdir, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ownedPath, readOwned, writeOwned } from '../src/control/owned.js';
+import { ownedPath, readOwned, writeOwned } from '../../src/control/owned.js';
 
 describe('owned', () => {
   it('round-trips ids and creates the directory', async () => {

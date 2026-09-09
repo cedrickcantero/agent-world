@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { mkdtemp, mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { discoverVaults } from '../src/vault/discover.js';
+import { discoverVaults } from '../../src/vault/discover.js';
 
 describe('discoverVaults', () => {
   it('reads vault paths from the obsidian registry and skips missing dirs', async () => {

@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { mkdtemp, writeFile, appendFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { TranscriptTailer } from '../src/claude/tailer.js';
+import { TranscriptTailer } from '../../src/claude/tailer.js';
 
 async function tmpFile(content: string) {
   const dir = await mkdtemp(join(tmpdir(), 'tailer-'));

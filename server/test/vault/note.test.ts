@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { Note } from '@agent-world/shared';
-import { parseNote, extractWikilinks, resolveLink } from '../src/vault/note.js';
+import { parseNote, extractWikilinks, resolveLink } from '../../src/vault/note.js';
 
 describe('extractWikilinks', () => {
   it('handles plain, alias, heading, folder, and embed forms', () => {
