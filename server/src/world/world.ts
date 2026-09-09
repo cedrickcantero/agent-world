@@ -50,12 +50,29 @@ export class WorldStore extends EventEmitter {
   /**
    * Positions an arbitrary agent set on today's rooms, without touching the live world.
    *
-   * Today's rooms on purpose: cubicles come from projects, which change rarely, so a past day is
-   * replayed in the present office and a project created since then simply has an empty room.
-   * Reconstructing the historical project set is possible and does not earn its cost.
+   * Today's rooms on purpose: cubicles are positioned by index into the project list, sorted by
+   * name (see Layout.assign in layout.ts), and that index is a pure function of the current
+   * project set. A past day is replayed against today's project set, so a project created since
+   * the replayed day gets an empty room, and a project whose name sorts before others shifts
+   * every later project's desk, exactly as it does for the live world. Reconstructing the
+   * historical project set (and its historical name ordering) is possible and does not earn its
+   * cost.
    */
   layoutFor(agents: Agent[]): Agent[] {
-    return this.replayLayout.assign(agents, this.vault.notes(), this.vault.vaults(), this.projects).agents;
+    // Layout refills a desk's seats by scanning the caller's array in order and dropping each id
+    // into the first free slot; once every occupant of a seat list has churned out, the array
+    // keeps no memory of which id used to hold which seat, so which seat a *set* of ids lands on
+    // next depends on the order the caller happened to supply them in, not just on the set
+    // itself. That is invisible for the live world, where WorldStore always calls agents() and
+    // gets one particular order, but a replay client reassembles its ghost list per call (an
+    // index scan over recorded state) and is not guaranteed to hand back the same order between
+    // one scrub and the next. Sorting by id (unique, stable, independent of scan order) before
+    // handing the set to Layout makes seat assignment a function of the set alone, so scrubbing
+    // between replay windows cannot make a ghost jump seats just because it was listed before or
+    // after another ghost this time. Do not delete this as a no-op: it only matters once the
+    // caller supplies the same set in two different orders, which is exactly what scrubbing does.
+    const sorted = [...agents].sort((a, b) => a.id.localeCompare(b.id));
+    return this.replayLayout.assign(sorted, this.vault.notes(), this.vault.vaults(), this.projects).agents;
   }
 
   /**

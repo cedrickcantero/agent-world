@@ -91,7 +91,71 @@ describe('WorldStore.layoutFor', () => {
     expect(second.map((a) => a.position)).toEqual(first.map((a) => a.position));
   });
 
+  // layoutFor is set-stable, not merely order-stable: the SAME set of ids must land on the SAME
+  // seats no matter what order the caller happens to supply them in. Without this, a replay
+  // client scrubbing back and forth between two windows that both contain agents a and b, but
+  // reassembled from an index scan in a different order each time, would see a and b swap seats
+  // for no reason visible to the user. Layout itself has no memory of which id held which seat
+  // once a desk's occupants have all churned out (see the comment on layoutFor in world.ts), so
+  // this guarantee has to be enforced by sorting the input before it ever reaches Layout.
+  it('is set-stable, not just order-stable: the same ids land on the same seats regardless of call order', () => {
+    const s = store([]);
+    const a = agent('a');
+    const b = agent('b');
+    const first = s.layoutFor([a, b]);
+    const firstById = new Map(first.map((x) => [x.id, x.position]));
+
+    // A different set entirely, to churn every seat a and b were sitting in.
+    s.layoutFor([agent('c'), agent('d')]);
+
+    // Same set as the first call, but reversed -- the shape a scrub between two replay windows
+    // that both contain a and b, reconstructed independently each time, can actually take.
+    const third = s.layoutFor([b, a]);
+    const thirdById = new Map(third.map((x) => [x.id, x.position]));
+
+    expect(thirdById.get('a')).toEqual(firstById.get('a'));
+    expect(thirdById.get('b')).toEqual(firstById.get('b'));
+  });
+
   it('returns an empty list unchanged', () => {
     expect(store([]).layoutFor([])).toEqual([]);
+  });
+});
+
+describe('WorldStore.layoutFor does not disturb the live groups path', () => {
+  // The existing "does not move the live agents" guard above only exercises Layout's deskSeats
+  // state: every agent in this file (aside from this describe block) shares the one configured
+  // project's cwd, so they all take the desk path. Layout also carries a second, independent
+  // piece of state -- groups, used for live agents whose cwd matches no configured project, which
+  // are seated in project groups on the open floor instead of at a desk. A refactor that leaked
+  // groups between the live and replay Layout instances (the same class of bug replayLayout
+  // exists to prevent for deskSeats) would sail through the deskSeats guard untouched. This test
+  // is the same shape as that guard, aimed at the other piece of state.
+  it('does not move live agents seated by project group', () => {
+    const a = new FakeAgents();
+    // cwd matches no entry in the store's configured project list ('/w/demo'), so these agents
+    // are seated via the groups path, not deskSeats.
+    const live1 = agent('live1', { project: 'unmatched', cwd: '/w/unmatched' });
+    const live2 = agent('live2', { project: 'unmatched', cwd: '/w/unmatched' });
+    a.list = [live1, live2];
+    const v = new FakeVault();
+    const s = new WorldStore(a as any, v as any, [{ id: '/w/demo', name: 'demo', path: '/w/demo' }]);
+    const before = s.snapshot().agents.map((x) => ({ id: x.id, ...x.position }));
+
+    s.layoutFor([
+      agent('ghost1', { project: 'unmatched', cwd: '/w/unmatched' }),
+      agent('ghost2', { project: 'unmatched', cwd: '/w/unmatched' }),
+    ]);
+
+    // Force a genuine relayout, with the live agents handed back in a different order than they
+    // went in, for the same reason the deskSeats guard above reorders: a from-scratch refill that
+    // happens to see ids in their original order can coincidentally reproduce the right answer
+    // even from corrupted state, hiding the bug.
+    a.list = [live2, live1];
+    a.emit('upsert', live1);
+
+    const after = s.snapshot().agents.map((x) => ({ id: x.id, ...x.position }));
+    const byId = (list: typeof before) => [...list].sort((x, y) => x.id.localeCompare(y.id));
+    expect(byId(after)).toEqual(byId(before));
   });
 });
