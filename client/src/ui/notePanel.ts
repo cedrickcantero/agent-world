@@ -1,6 +1,6 @@
 import type { Note } from '@agent-world/shared';
 import type { Store } from '../state/store.js';
-import { esc, capLinks } from './format.js';
+import { esc, capLinks } from './core/format.js';
 import { capBody } from './noteBody.js';
 
 export function renderNotePanel(n: Note, store: Store, html?: string): string {

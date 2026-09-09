@@ -6,7 +6,7 @@ import { ShelfSprite } from './ShelfSprite.js';
 import { LinkLayer } from './LinkLayer.js';
 import { LIBRARY_FOCUS_RADIUS, NOTE_NAME_CAP } from './config.js';
 import { pickNearest } from './AgentLayer.js';
-import { shortFolderLabel } from '../ui/labels.js';
+import { shortFolderLabel } from '../ui/core/labels.js';
 
 // `title` carries the folder's full path (or the vault name, for the root group), so relabel()
 // can put it on a title attribute for hover -- `name` alone is the short, collision-resolved

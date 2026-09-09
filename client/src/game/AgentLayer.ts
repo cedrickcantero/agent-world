@@ -3,7 +3,7 @@ import { TILE, isCaseInsensitiveFs, samePath, type Activity, type Agent, type Cu
 import type { Store, StoreEvent } from '../state/store.js';
 import type { Overlay } from '../ui/overlay.js';
 import { AgentSprite, bubbleFor } from './AgentSprite.js';
-import { claimStandSlot, destinationFor, RETURN_MS, SETTLE_MS } from './props.js';
+import { claimStandSlot, destinationFor, RETURN_MS, SETTLE_MS } from './core/props.js';
 
 const NAME_HEAD = 8;
 const NAME_TAIL = 4;

@@ -4,7 +4,7 @@ import type { Cubicle, Desk } from '@agent-world/shared';
 import { Store } from '../state/store.js';
 import { Overlay } from '../ui/overlay.js';
 import { CubicleLayer, nameplatePoint, nameplateText } from './CubicleLayer.js';
-import { propPoint } from './props.js';
+import { propPoint } from './core/props.js';
 
 const cubicle = (over: Partial<Cubicle> = {}): Cubicle => ({ projectId: '/w/p1', x: 2, y: 4, w: 13, h: 16, doorX: 8, doorY: 19, ...over });
 const desk = (over: Partial<Desk> = {}): Desk => ({ id: '/w/p1', name: 'p1', path: '/w/p1', position: { x: 128, y: 192 }, ...over });

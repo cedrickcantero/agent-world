@@ -2,8 +2,8 @@ import type Phaser from 'phaser';
 import { TILE, type Cubicle, type Desk } from '@agent-world/shared';
 import type { Store, StoreEvent } from '../state/store.js';
 import type { Overlay } from '../ui/overlay.js';
-import { blockedTiles } from './blocked.js';
-import { propPoint } from './props.js';
+import { blockedTiles } from './core/blocked.js';
+import { propPoint } from './core/props.js';
 
 // Lighter than the outer wall/divider texture (0x1a1f2e fill, WorldScene.create()'s tile 1) so a
 // cubicle reads as a quiet partition around one project's desk, not another stretch of the same

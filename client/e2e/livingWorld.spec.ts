@@ -1,6 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { TILE, type ActivityKind } from '@agent-world/shared';
-import { SETTLE_MS, RETURN_MS } from '../src/game/props.js';
+import { SETTLE_MS, RETURN_MS } from '../src/game/core/props.js';
 
 // The fixture agent's own seat (fixtureServer.ts's FIXTURE_AGENT_ID entry, tile 2,4), restated here
 // rather than read off the page on the fly: AgentSprite spawns at the room's edge and tweens in to

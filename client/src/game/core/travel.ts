@@ -1,5 +1,5 @@
 import { TILE } from '@agent-world/shared';
-import { WALK_SPEED } from './config.js';
+import { WALK_SPEED } from '../config.js';
 import { findPath, type Tile } from './pathfinding.js';
 
 /**

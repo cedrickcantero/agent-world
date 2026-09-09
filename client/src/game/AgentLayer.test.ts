@@ -4,7 +4,7 @@ import { TILE, type Agent, type WorldEvent } from '@agent-world/shared';
 import { Store } from '../state/store.js';
 import { Overlay } from '../ui/overlay.js';
 import { AgentLayer, pickNearest, truncateName, shouldRemoveOverlay } from './AgentLayer.js';
-import { propPoint, RETURN_MS, SETTLE_MS } from './props.js';
+import { propPoint, RETURN_MS, SETTLE_MS } from './core/props.js';
 import { INTERACT_RADIUS } from './config.js';
 
 describe('pickNearest', () => {

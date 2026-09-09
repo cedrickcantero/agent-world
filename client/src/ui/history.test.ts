@@ -4,7 +4,7 @@ import type { ClientMessage, SessionSummary, WorldEvent } from '@agent-world/sha
 import { Store } from '../state/store.js';
 import { HistoryPanel } from './history.js';
 import { isTextEntryFocused } from './textEntry.js';
-import { whenLabel } from './historyData.js';
+import { whenLabel } from './core/historyData.js';
 import { EVENT_MAX } from '../state/eventStore.js';
 
 const DAY = 24 * 60 * 60 * 1000;

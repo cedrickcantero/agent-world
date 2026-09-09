@@ -1,6 +1,6 @@
 import type { Agent } from '@agent-world/shared';
 import type { Store } from '../state/store.js';
-import { esc, shortModel, uptime } from './format.js';
+import { esc, shortModel, uptime } from './core/format.js';
 import { bubbleFor } from '../game/AgentSprite.js';
 import type { PermissionStore } from './permissions.js';
 import { summarizePermission, summarizePermissionFull } from './permissions.js';

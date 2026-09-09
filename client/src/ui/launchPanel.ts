@@ -1,5 +1,5 @@
 import type { Sender } from '../state/store.js';
-import { esc } from './format.js';
+import { esc } from './core/format.js';
 
 export interface LaunchDefaults {
   cwd: string;

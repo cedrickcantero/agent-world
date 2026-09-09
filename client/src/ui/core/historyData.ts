@@ -1,5 +1,5 @@
 import type { SessionSummary } from '@agent-world/shared';
-import { agoLabel } from './roster.js';
+import { agoLabel } from '../roster.js';
 
 export interface DayCount { label: string; count: number }
 export interface ProjectCount { project: string; count: number }

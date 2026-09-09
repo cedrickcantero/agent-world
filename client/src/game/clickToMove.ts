@@ -1,7 +1,7 @@
 import Phaser from 'phaser';
 import { TILE, type Cubicle, type MapDimensions } from '@agent-world/shared';
-import { blockedTiles } from './blocked.js';
-import type { Tile } from './pathfinding.js';
+import { blockedTiles } from './core/blocked.js';
+import type { Tile } from './core/pathfinding.js';
 import type { Avatar } from './Avatar.js';
 import { isTextEntryFocused } from '../ui/textEntry.js';
 import { WALK_SPEED } from './config.js';
