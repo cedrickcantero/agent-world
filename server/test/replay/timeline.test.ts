@@ -15,6 +15,15 @@ const tool = (offsetSec: number, name: string, input: unknown) => JSON.stringify
   message: { role: 'assistant', content: [{ type: 'tool_use', id: 't', name, input }] },
 });
 
+/** The record that follows every tool call in a real transcript, and that no fixture in this
+ *  directory used to contain. It changes no activity (see the fold in changes.ts), but leaving it
+ *  out means these fixtures describe a file format that does not exist on disk, so every sequence
+ *  of tool calls below is written with them. */
+const result = (offsetSec: number) => JSON.stringify({
+  type: 'user', timestamp: at(offsetSec), sessionId: 's',
+  message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't', content: 'ok' }] },
+});
+
 const DAY = 24 * 60 * 60 * 1000;
 const WINDOW = { from: T0 - 1000, to: T0 + DAY };
 
@@ -50,8 +59,8 @@ describe('buildTimeline', () => {
   it('turns one session into its changes, in time order', async () => {
     const home = await makeClaudeHome();
     await writeSession(home, '/w/repo', 's1', [
-      tool(0, 'Bash', { command: 'npm test' }),
-      tool(30, 'Read', { file_path: '/w/repo/src/main.ts' }),
+      tool(0, 'Bash', { command: 'npm test' }), result(1),
+      tool(30, 'Read', { file_path: '/w/repo/src/main.ts' }), result(31),
     ]);
 
     const out = await buildTimeline({
@@ -70,7 +79,7 @@ describe('buildTimeline', () => {
     // a session that ran through midnight did most of its work on the earlier day, and an endedAt
     // test would make it invisible there. This session's startedAt is an hour before `from`.
     const home = await makeClaudeHome();
-    await writeSession(home, '/w/repo', 'overnight', [tool(0, 'Bash', { command: 'npm test' })]);
+    await writeSession(home, '/w/repo', 'overnight', [tool(0, 'Bash', { command: 'npm test' }), result(1)]);
 
     const out = await buildTimeline({
       from: T0 - 1000, to: T0 + DAY, claudeHome: home, notes: [], vaults: [], layout: layoutOf(),
@@ -89,7 +98,7 @@ describe('buildTimeline', () => {
     // startedAt is inside the window and its endedAt is an hour AFTER `to`: it is still running
     // when the day's window closes, which is exactly the case an endedAt-only filter loses.
     const home = await makeClaudeHome();
-    await writeSession(home, '/w/repo', 'stillRunning', [tool(0, 'Bash', { command: 'npm test' })]);
+    await writeSession(home, '/w/repo', 'stillRunning', [tool(0, 'Bash', { command: 'npm test' }), result(1)]);
 
     const out = await buildTimeline({
       from: T0 - 1000, to: T0 + DAY, claudeHome: home, notes: [], vaults: [], layout: layoutOf(),
@@ -104,8 +113,8 @@ describe('buildTimeline', () => {
 
   it('leaves a session outside the window alone and never opens its transcript', async () => {
     const home = await makeClaudeHome();
-    const inside = await writeSession(home, '/w/repo', 'inside', [tool(0, 'Bash', { command: 'ls' })]);
-    const outside = await writeSession(home, '/w/repo', 'outside', [tool(0, 'Bash', { command: 'ls' })]);
+    const inside = await writeSession(home, '/w/repo', 'inside', [tool(0, 'Bash', { command: 'ls' }), result(1)]);
+    const outside = await writeSession(home, '/w/repo', 'outside', [tool(0, 'Bash', { command: 'ls' }), result(1)]);
 
     const opened: string[] = [];
     const out = await buildTimeline({
@@ -124,8 +133,8 @@ describe('buildTimeline', () => {
 
   it('returns agents that have been positioned, one seat each', async () => {
     const home = await makeClaudeHome();
-    await writeSession(home, '/w/repo', 's1', [tool(0, 'Bash', { command: 'ls' })]);
-    await writeSession(home, '/w/repo', 's2', [tool(5, 'Read', { file_path: '/w/repo/a.ts' })]);
+    await writeSession(home, '/w/repo', 's1', [tool(0, 'Bash', { command: 'ls' }), result(1)]);
+    await writeSession(home, '/w/repo', 's2', [tool(5, 'Read', { file_path: '/w/repo/a.ts' }), result(6)]);
 
     const out = await buildTimeline({
       ...WINDOW, claudeHome: home, notes: [], vaults: [], layout: layoutOf(),
@@ -140,8 +149,8 @@ describe('buildTimeline', () => {
 
   it('counts a transcript the index knows about but disk no longer has, and carries on', async () => {
     const home = await makeClaudeHome();
-    const gone = await writeSession(home, '/w/repo', 'gone', [tool(0, 'Bash', { command: 'ls' })]);
-    await writeSession(home, '/w/repo', 'here', [tool(10, 'Bash', { command: 'ls' })]);
+    const gone = await writeSession(home, '/w/repo', 'gone', [tool(0, 'Bash', { command: 'ls' }), result(1)]);
+    await writeSession(home, '/w/repo', 'here', [tool(10, 'Bash', { command: 'ls' }), result(11)]);
     await rm(gone);
 
     const out = await buildTimeline({
@@ -158,12 +167,12 @@ describe('buildTimeline', () => {
   it('merges the changes of two sessions into one time-ordered list', async () => {
     const home = await makeClaudeHome();
     await writeSession(home, '/w/repo', 's1', [
-      tool(0, 'Bash', { command: 'ls' }),
-      tool(20, 'Read', { file_path: '/w/repo/a.ts' }),
+      tool(0, 'Bash', { command: 'ls' }), result(1),
+      tool(20, 'Read', { file_path: '/w/repo/a.ts' }), result(21),
     ]);
     await writeSession(home, '/w/other', 's2', [
-      tool(10, 'Read', { file_path: '/w/other/b.ts' }),
-      tool(30, 'Bash', { command: 'ls' }),
+      tool(10, 'Read', { file_path: '/w/other/b.ts' }), result(11),
+      tool(30, 'Bash', { command: 'ls' }), result(31),
     ]);
 
     const out = await buildTimeline({
@@ -182,8 +191,8 @@ describe('buildTimeline', () => {
     const home = await makeClaudeHome();
     const vaultPath = `${home}/vault`;
     await writeSession(home, '/w/repo', 's1', [
-      tool(0, 'Read', { file_path: '/w/repo/src/main.ts' }),
-      tool(10, 'Read', { file_path: `${vaultPath}/notes/one.md` }),
+      tool(0, 'Read', { file_path: '/w/repo/src/main.ts' }), result(1),
+      tool(10, 'Read', { file_path: `${vaultPath}/notes/one.md` }), result(11),
     ]);
     const vaults: Vault[] = [{ id: 'v', name: 'v', path: vaultPath, noteCount: 1 }];
     const notes: Note[] = [{
@@ -205,7 +214,7 @@ describe('buildTimeline', () => {
     // is why the index refuses to decode them and why this reader locates a transcript by walking
     // the directory rather than by re-encoding the summary's cwd.
     const home = await makeClaudeHome();
-    await writeSession(home, '/Users/me/.config/tool', 'dotted', [tool(0, 'Bash', { command: 'ls' })]);
+    await writeSession(home, '/Users/me/.config/tool', 'dotted', [tool(0, 'Bash', { command: 'ls' }), result(1)]);
 
     const out = await buildTimeline({
       ...WINDOW, claudeHome: home, notes: [], vaults: [], layout: layoutOf(),
@@ -218,8 +227,8 @@ describe('buildTimeline', () => {
 
   it('labels a ghost the way the history panel labels the same session', async () => {
     const home = await makeClaudeHome();
-    await writeSession(home, '/w/repo', 'abcd1234', [tool(0, 'Bash', { command: 'ls' })]);
-    await writeSession(home, '/w/repo', 'efgh5678', [tool(0, 'Bash', { command: 'ls' })]);
+    await writeSession(home, '/w/repo', 'abcd1234', [tool(0, 'Bash', { command: 'ls' }), result(1)]);
+    await writeSession(home, '/w/repo', 'efgh5678', [tool(0, 'Bash', { command: 'ls' }), result(1)]);
 
     const out = await buildTimeline({
       ...WINDOW, claudeHome: home, notes: [], vaults: [], layout: layoutOf(),
@@ -236,9 +245,66 @@ describe('buildTimeline', () => {
     expect(byId.get('efgh5678')!.project).toBe('repo');
   });
 
+  it('produces one ghost and one set of changes when a session id appears in several projects', async () => {
+    // NOT a hypothetical. `ed8846ee-18c0-4aac-874c-cdbca381cbe0.jsonl` sits in three project
+    // directories on the development machine, a repo and two of its `.claude-worktrees` siblings,
+    // because resuming a session from a worktree writes a copy of it under that worktree's own
+    // encoded directory. SessionIndex keys its cache by PATH and takes the id from the basename, so
+    // all three reach buildTimeline as summaries carrying one sessionId. Left alone that was three
+    // ghosts sharing one id and one seat, three folds of whichever single file the id-keyed
+    // transcript map happened to hand back, and therefore every change emitted three times:
+    // measured on a real window, 12 agents of which only 10 ids were unique and 670 of 3657 changes
+    // exact duplicates.
+    const home = await makeClaudeHome();
+    const lines = [tool(0, 'Bash', { command: 'ls' }), result(1)];
+    await writeSession(home, '/w/repo', 'shared', lines);
+    await writeSession(home, '/w/repo/.claude-worktrees/one', 'shared', lines);
+    await writeSession(home, '/w/repo/.claude-worktrees/two', 'shared', lines);
+
+    const out = await buildTimeline({
+      ...WINDOW, claudeHome: home, notes: [], vaults: [], layout: layoutOf(),
+      sessions: [
+        summary({ sessionId: 'shared', cwd: '/w/repo', bytes: 300 }),
+        summary({ sessionId: 'shared', cwd: '/w/repo/.claude-worktrees/one', bytes: 100 }),
+        summary({ sessionId: 'shared', cwd: '/w/repo/.claude-worktrees/two', bytes: 200 }),
+      ],
+    });
+
+    expect(out.agents.map((a) => a.id)).toEqual(['shared']);
+    expect(out.changes).toEqual([{ agentId: 'shared', at: T0, kind: 'terminal' }]);
+  });
+
+  it('keeps the largest copy when a session id appears in several projects', async () => {
+    // Which copy wins is a deliberate choice, not readdir order (the old "first wins" rule would
+    // take the 1.9MB copy of that session as readily as the 2.7MB one). These are copies of ONE
+    // conversation that diverged when it was resumed, so the longest holds the most of it. The
+    // small copy here stops after the Bash; the large one goes on to read a file, so the extra
+    // `files` change is the proof that the large one was the file actually folded. The ghost has to
+    // come from the same copy, which is why the summaries are deduped on `bytes`, the very stat
+    // size transcriptPaths compares.
+    const home = await makeClaudeHome();
+    await writeSession(home, '/w/small', 'shared', [tool(0, 'Bash', { command: 'ls' }), result(1)]);
+    await writeSession(home, '/w/large', 'shared', [
+      tool(0, 'Bash', { command: 'ls' }), result(1),
+      tool(30, 'Read', { file_path: '/w/large/a.ts' }), result(31),
+    ]);
+
+    const out = await buildTimeline({
+      ...WINDOW, claudeHome: home, notes: [], vaults: [], layout: layoutOf(),
+      sessions: [
+        summary({ sessionId: 'shared', cwd: '/w/small', title: 'the short copy', bytes: 100 }),
+        summary({ sessionId: 'shared', cwd: '/w/large', title: 'the long copy', bytes: 400 }),
+      ],
+    });
+
+    expect(out.changes.map((c) => c.kind)).toEqual(['terminal', 'files']);
+    expect(out.agents.map((a) => a.name)).toEqual(['the long copy']);
+    expect(out.agents[0].cwd).toBe('/w/large');
+  });
+
   it('says nothing at all when no session overlaps the window', async () => {
     const home = await makeClaudeHome();
-    await writeSession(home, '/w/repo', 's1', [tool(0, 'Bash', { command: 'ls' })]);
+    await writeSession(home, '/w/repo', 's1', [tool(0, 'Bash', { command: 'ls' }), result(1)]);
 
     const out = await buildTimeline({
       from: T0 + 10 * DAY, to: T0 + 11 * DAY, claudeHome: home, notes: [], vaults: [], layout: layoutOf(),

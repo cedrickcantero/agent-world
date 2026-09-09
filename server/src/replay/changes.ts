@@ -9,6 +9,47 @@ interface Target { kind: ActivityKind | null; noteId?: string }
 
 const same = (a: Target, b: Target) => a.kind === b.kind && a.noteId === b.noteId;
 
+/** One change, plus the timestamp of the LAST record that still supported it.
+ *
+ *  The two differ, and only the second can answer "was the agent still there?". A change's `at` is
+ *  the moment an activity STARTED; `lastAt` is the moment the transcript last said anything
+ *  consistent with it still running, which for a long tool call is its tool_result and for a run of
+ *  repeated calls is the final one. `lastAt` never reaches the client; it exists only so `finish`
+ *  can decide whether a pre-window change is still true when the window opens. See STALE_MS. */
+interface Folded { change: ReplayChange; lastAt: number }
+
+/**
+ * How far the last evidence for an activity may sit before a window opens and still seat a ghost at
+ * that prop when it does.
+ *
+ * Mirrors RETURN_MS in client/src/game/core/props.ts, which is the live world's own answer to the
+ * same question: an agent lingers at a prop for four seconds after the last sighting of its
+ * activity and then walks back to its seat. Not imported, because the server does not depend on the
+ * client; kept equal on purpose, so a replayed agent is seated by the same rule a live one is.
+ *
+ * WHY A BOUND AT ALL. The clamp carries the last pre-window change in at `from`, and without a
+ * bound it does so however old that change is. Real session spans in this corpus reach 36 days, so
+ * a Bash from a fortnight earlier could seat a ghost at the terminal for an entire replayed day.
+ * That was invisible while the fold emitted a null after every tool call (see push), because a null
+ * clamp is dropped; the moment the fold stopped doing that, the clamp started firing for real.
+ *
+ * WHY FOUR SECONDS IS NOT TOO TIGHT. The bound is measured from `lastAt`, not from the change's own
+ * `at`, and `lastAt` is allowed to fall INSIDE the window. A `npm test` that starts at 23:59:30 and
+ * returns at 00:04:30 has its tool_result inside the window, so its `lastAt` is later than `from`
+ * and it clamps in correctly. What the bound actually rejects is a session that went quiet before
+ * the window and said nothing more until well inside it, which is precisely the case where the live
+ * world would already have walked the agent home.
+ *
+ * WHAT THE EXACT VALUE COSTS, measured over every one of the 59 replayable days on the development
+ * machine: seven clamps fire with no bound at all, four with this one. The three it rejects are
+ * 12.5, 14.2 and 20.5 hours stale, each one a Bash from most of a day earlier that would otherwise
+ * have seated a ghost at the terminal for the whole of the next replayed day. Nothing in the corpus
+ * lands between four seconds and twelve hours, so the population is bimodal and the precise number
+ * is not doing delicate work: anything from a few seconds to a few hours separates the same two
+ * groups. Four seconds is chosen because it is the live world's number rather than a new one.
+ */
+const STALE_MS = 4000;
+
 /**
  * A push-style fold: everything foldChanges does, split into "hand me one more line" and "give me
  * the answer for this window," so the caller never has to hold a whole transcript in memory to get
@@ -39,9 +80,18 @@ export function changeFolder(
   // pushes, and it is small on purpose: a whole 57.6 MB transcript folds down to under a thousand
   // entries (916, measured), so keeping the change list in memory is nothing like keeping the lines
   // it came from. `current` is the target the fold is presently sitting on, used only to decide
-  // whether the NEXT line is a continuation (skip it) or a genuine change (emit it).
-  const all: ReplayChange[] = [];
+  // whether the NEXT line is a continuation (skip it) or a genuine change (emit it). Each entry
+  // carries its evidence timestamp alongside the change itself (see Folded); that half is internal
+  // and is stripped by finish before anything leaves this function.
+  const all: Folded[] = [];
   let current: Target = { kind: null };
+
+  /** This record supports the change the fold is already sitting on rather than replacing it, so it
+   *  emits nothing and only moves the evidence line forward. */
+  function touch(at: number): void {
+    const held = all[all.length - 1];
+    if (held) held.lastAt = at;
+  }
 
   function push(line: string): void {
     let entry;
@@ -50,14 +100,41 @@ export function changeFolder(
     try { entry = parseEntry(line); } catch { return; }
     // The title variant carries no `at`, so it can never place a change on the timeline.
     if (!entry || entry.kind === 'title') return;
+
+    // A TOOL RESULT IS NOT THE AGENT COMING BACK. This is the line the whole collapsing promise
+    // turns on, and getting it wrong made that promise false on every real transcript.
+    //
+    // activityFrom only ever answers for an assistant entry carrying a tool_use; handed anything
+    // else it returns undefined, which the target below turns into `{ kind: null }` and emits as a
+    // change. But a real transcript does not alternate assistant/assistant: every tool call is
+    // followed by a `user` record carrying the tool_result, so a run of Bash calls reaches this
+    // function as assistant, assistant, user, user, assistant. Treating each of those `user`
+    // records as "the activity ended" bracketed every single tool run with a return to the seat.
+    // Measured on this machine's own corpus, that turned one busy day into 3657 changes of which
+    // 1828 were nulls, 1493 of them repeating the target their own agent was already on, with a
+    // real sample sending an agent home for four milliseconds between two Bash calls.
+    //
+    // The record itself already carries the distinction, and deriveStatus in
+    // server/src/claude/status.ts has always read it: a `user` entry with isToolResult is the
+    // OUTPUT of the tool that is still running, and it reports `working`, not idle. So it changes
+    // no target here either. It is still evidence, and the best evidence there is that the tool ran
+    // until this moment, which is why it touches rather than simply returning.
+    //
+    // A `user` entry WITHOUT isToolResult is a person typing, and an assistant entry with no
+    // tool_use is the agent talking rather than working. Both genuinely end an activity, and both
+    // fall through to the null target below, which is what walks a replayed agent back to its seat.
+    if (entry.kind === 'user' && entry.isToolResult) { touch(entry.at); return; }
+
     const raw = activityFrom(entry);
     const noteId = raw?.kind === 'files' && raw.path ? noteIdFor(raw.path) : undefined;
     const next: Target = noteId ? { kind: 'library', noteId } : { kind: raw?.kind ?? null };
-    if (same(next, current)) return;
+    // Same target as the one already held: one visit reported in pieces, so no change, but the
+    // agent has demonstrably not left, so the evidence line moves.
+    if (same(next, current)) { touch(entry.at); return; }
     current = next;
     const change: ReplayChange = { agentId, at: entry.at, kind: next.kind };
     if (next.noteId) change.noteId = next.noteId;
-    all.push(change);
+    all.push({ change, lastAt: entry.at });
   }
 
   // Everything pushed so far, clamped to one window. Callable once every line has been pushed; the
@@ -67,8 +144,8 @@ export function changeFolder(
     // Everything the fold produced strictly before the window opens, and everything from `from`
     // through `to` unchanged. Anything after `to` is simply dropped: the window does not need to
     // know the future.
-    const before = all.filter((c) => c.at < from);
-    const within = all.filter((c) => c.at >= from && c.at <= to);
+    const before = all.filter((f) => f.change.at < from);
+    const within = all.filter((f) => f.change.at >= from && f.change.at <= to).map((f) => f.change);
     const last = before[before.length - 1];
 
     // No activity landed before the window at all, so there is nothing to clamp in. What fell inside
@@ -81,12 +158,20 @@ export function changeFolder(
     // is. Emitting a null clamp here would break that symmetry for no gain, since a replay client
     // with no change at all for an agent already has to treat it as idle by default. So it is
     // dropped, not kept.
-    if (last.kind === null) return within;
+    if (last.change.kind === null) return within;
+
+    // Old evidence is not evidence. `lastAt` is the last record that still said this activity was
+    // running, and it may fall on either side of `from`: a tool that started before the window and
+    // returned inside it has a `lastAt` later than `from`, so the subtraction goes negative and the
+    // clamp fires, which is exactly right. What this rejects is a session whose last word on the
+    // matter came long before the window and that said nothing at all until well inside it. See
+    // STALE_MS for the bound and why it is the live world's own.
+    if (from - last.lastAt > STALE_MS) return within;
 
     // Otherwise the last pre-window change is still the agent's true state as the window opens: it
     // gets carried in as the leading entry, its `at` moved to `from` so it reads as "here, now"
     // rather than a moment the window never actually covers.
-    return [{ ...last, at: from }, ...within];
+    return [{ ...last.change, at: from }, ...within];
   }
 
   return { push, finish };
