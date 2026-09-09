@@ -50,6 +50,11 @@ export class WorldStore extends EventEmitter {
   /**
    * Positions an arbitrary agent set on today's rooms, without touching the live world.
    *
+   * The returned agents are ordered by id, not in the caller's order. This sorting
+   * follows from the sort that makes seating stable across different input orderings
+   * (important for replay). When pairing the returned agents with another list, pair by
+   * agentId and never by position.
+   *
    * Today's rooms on purpose: cubicles are positioned by index into the project list, sorted by
    * name (see Layout.assign in layout.ts), and that index is a pure function of the current
    * project set. A past day is replayed against today's project set, so a project created since
