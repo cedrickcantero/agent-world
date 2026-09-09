@@ -550,6 +550,45 @@ scene and moves the sprite can only be answered by a real browser running a real
 No test in this repo spawns a real Claude Code agent or makes a network call; that check is done by
 hand, launching the real app against a scratch directory.
 
+## Where code goes
+
+Three rules. They were applied to the whole tree at once rather than growing organically, so the
+answer to "where does this file go" is the same everywhere, and a file in the wrong place is visible
+rather than merely inconsistent.
+
+**A test lives where its subject lives.** A test named `<base>.test.ts`, or
+`<base>.<qualifier>.test.ts`, sits in the directory holding `<base>.ts`. So
+`server/src/claude/agentTracker.ts` is tested by `server/test/claude/agentTracker.test.ts`, and its
+second suite is `agentTracker.activity.test.ts` beside it. A test with no single subject stays at the
+top of its test directory: `integration.test.ts`, `control-integration.test.ts` and
+`socketWiring.test.ts` are the ones that qualify today, and `socketWiring` earns it by driving an
+`AgentTracker`, a raw node socket and a temporary directory together. Filing a cross-cutting test
+under one module would be a worse lie than leaving it loose.
+
+Note what this rule is worth: a test file that stops matching its vitest include glob does not fail,
+it silently stops running while the suite still reports green. When you move tests, check the FILE
+count as well as the test count.
+
+**A file whose primary export is a class is named for that class, in PascalCase.** `WorldScene.ts`,
+`AgentSprite.ts`, `LibraryLayer.ts`. Everything else is camelCase: `clickToMove.ts`, `historyData.ts`.
+On macOS a rename that only changes capitalization can be silently ignored, so do those through a
+temporary name and confirm `git status` recorded a rename.
+
+**Logic that needs no browser lives in `core/`.** `client/src/game/core/` and `client/src/ui/core/`
+hold modules that can be tested without a scene or a DOM, which is a property this codebase relies on
+heavily: the pathfinder, the blocked-tile set, the travel budget and the prop geometry are all
+verified as plain functions, and only the fact that a click reaches the scene is left to Playwright.
+
+A module belongs in `core/` when it imports no Phaser value, touches no `document` or `window`, and
+its own test carries no `@vitest-environment jsdom` pragma. **The rule is transitive**, and that is
+the part that catches people: `agentPanel.ts` and `notePanel.ts` satisfy all three conditions when you
+read them alone, and neither belongs in `core/`, because one imports `bubbleFor` from `AgentSprite.ts`
+which imports Phaser, and the other imports `capBody` from `noteBody.ts` which touches `document`. A
+file qualifies only if what it imports qualifies too.
+
+`clickToMove.ts` is the honest near miss: it is otherwise pure, but it imports a Phaser value, so it
+stays in `client/src/game/`.
+
 ## Sprites
 
 `client/public/sprites.png` is generated pixel art: 9 characters x 12 frames of 16 x 24 px. Column = direction * 3 + frame (down, left, right, up; frame 1 is standing). Row 8 is the player. Drop in any CC0 sheet cut to the same grid to restyle.
