@@ -96,4 +96,25 @@ describe('discoverProjects', () => {
     expect(String(warn.mock.calls[0][0])).toContain('121');
     warn.mockRestore();
   });
+
+  // warnedRoots exists specifically because ProjectWatcher now calls discoverProjects again and
+  // again against the same configured roots, not once at startup. Nothing above calls
+  // discoverProjects twice against the same implausible root, so this is the only test that would
+  // actually notice if the guard were removed: without it, the second call would warn again just
+  // like the first, since IMPLAUSIBLE is exceeded again. The root is built fresh with mkdtemp
+  // (rather than reused from another test) because warnedRoots is module-level state that persists
+  // for the life of this test file, and a shared root would let this test's first call poison the
+  // "warns once" test above (or vice versa) depending on run order.
+  it('does not warn again on a second call against the same implausible root', async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'projects-')));
+    for (let i = 0; i < 121; i++) await mkdir(join(root, `p${String(i).padStart(3, '0')}`));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await discoverProjects([root]);
+    expect(warn).toHaveBeenCalledOnce();
+    warn.mockClear();
+    const out = await discoverProjects([root]);
+    expect(out).toHaveLength(121);
+    expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
 });

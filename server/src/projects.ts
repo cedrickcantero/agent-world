@@ -15,6 +15,13 @@ const SKIP = new Set(['node_modules', 'dist', 'build']);
 // wrong, but the reason the floor looks like that is said out loud once per root.
 const IMPLAUSIBLE = 100;
 
+// discoverProjects used to run once, at startup, so the warning below could only ever fire once
+// per root anyway. Now ProjectWatcher reruns it on every directory event under a watched root, so
+// a misconfigured root would otherwise print that paragraph again on every rescan, forever. Keyed
+// on the resolved absolute root so a root reached by two different configured paths still warns
+// once, not twice.
+const warnedRoots = new Set<string>();
+
 /**
  * Reads each root one level deep and returns one entry per subdirectory: a project. `id` is the
  * absolute *physical* path (stable and unique across roots), `name` is its basename, `path` is the
@@ -49,7 +56,8 @@ export async function discoverProjects(roots: string[]): Promise<{ id: string; n
       if (out.some((o) => o.id === p)) continue;
       out.push({ id: p, name: basename(p), path: p });
     }
-    if (found > IMPLAUSIBLE) {
+    if (found > IMPLAUSIBLE && !warnedRoots.has(abs)) {
+      warnedRoots.add(abs);
       console.warn(`agent-world: project root ${root} has ${found} directories one level down, which is more than a workspace root usually holds -- every one of them becomes a desk. Point PROJECT_DIRS at the directory your projects live in, not at a project.`);
     }
   }

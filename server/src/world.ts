@@ -15,7 +15,7 @@ export class WorldStore extends EventEmitter {
   constructor(
     private readonly agents: AgentTracker,
     private readonly vault: VaultTracker,
-    private readonly projects: ProjectInput[] = [],
+    private projects: ProjectInput[] = [],
     private readonly layout = new Layout(),
   ) {
     super();
@@ -37,18 +37,44 @@ export class WorldStore extends EventEmitter {
     return this.graphCache;
   }
 
-  private relayout(change: { kind: 'agent:upsert' | 'agent:remove' | 'note:upsert' | 'note:remove'; id: string }) {
+  /**
+   * Replaces the discovered project list and redraws the floor.
+   *
+   * Called by the project watcher when a directory appears or disappears inside a configured root.
+   * A no-op when the list is unchanged by id, because the watcher re-scans on any directory event
+   * and most of them are not a project arriving.
+   */
+  setProjects(next: ProjectInput[]): void {
+    const same = next.length === this.projects.length
+      && next.every((p, i) => p.id === this.projects[i].id);
+    if (same) return;
+    this.projects = next;
+    this.relayout({ kind: 'projects' });
+  }
+
+  private relayout(change:
+    | { kind: 'agent:upsert' | 'agent:remove' | 'note:upsert' | 'note:remove'; id: string }
+    | { kind: 'projects' }) {
     if (change.kind === 'note:upsert' || change.kind === 'note:remove') this.graphCache = null;
     const prev = this.current;
     const next = this.layout.assign(this.agents.agents(), this.vault.notes(), this.vault.vaults(), this.projects);
     this.current = next;
+    // A 'projects' change has no id to exclude from moved() (nothing caused it to move, a desk just
+    // appeared or vanished), so it gets an id that matches nothing rather than making the field
+    // optional at every call site. No agent or note id is ever the empty string.
+    const changedId = 'id' in change ? change.id : '';
     const moved = (before: { id: string; position: { x: number; y: number } }[], after: { id: string; position: { x: number; y: number } }[]) => {
       const m = new Map(before.map((b) => [b.id, b.position]));
-      return after.some((a) => a.id !== change.id && m.has(a.id) && (m.get(a.id)!.x !== a.position.x || m.get(a.id)!.y !== a.position.y));
+      return after.some((a) => a.id !== changedId && m.has(a.id) && (m.get(a.id)!.x !== a.position.x || m.get(a.id)!.y !== a.position.y));
     };
     const mapChanged = prev.map.width !== next.map.width || prev.map.height !== next.map.height;
     const { links, vaults } = this.graph();
-    if (mapChanged || moved(prev.agents, next.agents) || moved(prev.notes, next.notes)) {
+    // A project change ALWAYS takes this path, whatever the other two say. Desks and cubicles ride
+    // on the map message and on nothing else, and neither mapChanged nor moved() can see one
+    // appear: add a project to a grid that still has room, with every agent and note staying put,
+    // and both are false. The switch below would then fall through having emitted nothing at all,
+    // and the new desk would never reach a browser.
+    if (change.kind === 'projects' || mapChanged || moved(prev.agents, next.agents) || moved(prev.notes, next.notes)) {
       this.emit('message', {
         type: 'map', map: next.map, agents: next.agents, notes: next.notes, desks: next.desks, cubicles: next.cubicles,
         links, vaults, parseFailures: this.agents.parseFailures,

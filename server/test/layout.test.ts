@@ -390,4 +390,35 @@ describe('Layout', () => {
       expect(seen.has(`${out.x},${out.y}`)).toBe(true);
     }
   });
+
+  // Before live discovery, the project list was fixed at boot, so deskSeats (one entry per
+  // project path, see seatsFor) was bounded by however many projects the server started with.
+  // Once projects can appear and disappear on their own (server/src/projectWatcher.ts), an
+  // unpruned deskSeats would grow by one entry for every project the process ever saw across its
+  // whole lifetime, never shrinking. Reaching into the private field with `as any` here is the
+  // same pattern the rest of this suite would use if it needed to -- there is no public way to
+  // observe this array's size, which is exactly the point: nothing outside Layout should ever
+  // need to.
+  it('prunes desk seats for projects that have left, so the structure does not grow across churn', () => {
+    const l = new Layout();
+    for (let i = 0; i < 500; i++) {
+      const projects = [proj(`p${i}`, `/w/p${i}`)];
+      l.assign([agent('s', `p${i}`)], [], [], projects);
+    }
+    expect((l as unknown as { deskSeats: unknown[] }).deskSeats.length).toBe(1);
+  });
+
+  it('keeps identical seat assignments for a project across an unrelated project list change', () => {
+    const l = new Layout();
+    const projects = [proj('alpha', '/w/alpha'), proj('beta', '/w/beta')];
+    const before = l.assign([agent('s1', 'alpha'), agent('s2', 'alpha')], [], [], projects);
+    const s1Before = before.agents.find((a) => a.id === 's1')!.position;
+    const s2Before = before.agents.find((a) => a.id === 's2')!.position;
+
+    // beta leaves the workspace; alpha's own seats must land exactly where they did before,
+    // proving the prune above touches only the entries whose project actually disappeared.
+    const after = l.assign([agent('s1', 'alpha'), agent('s2', 'alpha')], [], [], [proj('alpha', '/w/alpha')]);
+    expect(after.agents.find((a) => a.id === 's1')!.position).toEqual(s1Before);
+    expect(after.agents.find((a) => a.id === 's2')!.position).toEqual(s2Before);
+  });
 });

@@ -2,6 +2,8 @@ import { loadConfig } from './config.js';
 import { AgentTracker } from './claude/agentTracker.js';
 import { discoverVaults } from './vault/discover.js';
 import { discoverProjects } from './projects.js';
+import { ProjectWatcher } from './projectWatcher.js';
+import type { ProjectInput } from './layout.js';
 import { VaultTracker } from './vault/vaultTracker.js';
 import { WorldStore } from './world.js';
 import { startServer } from './ws.js';
@@ -123,10 +125,17 @@ async function main() {
   const vault = new VaultTracker(vaults);
   await vault.start();
   await agents.poll();
-  // Re-scanning on a timer is out of scope for this phase: a new project directory shows up as a
-  // desk only after the server restarts.
   const projects = await discoverProjects(cfg.projectDirs);
   const store = new WorldStore(agents, vault, projects);
+  // The floor keeps up with the disk. Sessions are polled and notes are watched, and projects used
+  // to be the one thing read once at boot: a project created since then had no desk and no
+  // cubicle, and an agent with no cubicle never walks to any of the furniture either.
+  const projectWatcher = new ProjectWatcher({ roots: cfg.projectDirs });
+  projectWatcher.on('change', (next: ProjectInput[]) => store.setProjects(next));
+  // Hands over the list already discovered above rather than letting start() scan again: two
+  // independent scans a few milliseconds apart could disagree with each other (see the comment
+  // in ProjectWatcher.start()), and the store has already been seeded from this exact list.
+  await projectWatcher.start(projects);
 
   // Loaded before startServer, not alongside it: a client can connect the instant the server
   // starts listening, and an unloaded log would tell that first connection its backlog is empty,
@@ -179,6 +188,7 @@ async function main() {
     const steps: Array<[string, () => Promise<unknown>]> = [
       ['stop agents', () => controller.stopAll()],
       ['stop vault watcher', () => vault.stop()],
+      ['stop project watcher', () => projectWatcher.stop()],
       ['close server', () => server.close()],
     ];
     for (const [label, step] of steps) {
