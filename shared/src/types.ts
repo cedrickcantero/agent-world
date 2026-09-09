@@ -62,6 +62,38 @@ export interface Activity {
   since: number;
 }
 
+/**
+ * One moment an agent's activity CHANGED, which is the only thing replay records. A run of forty
+ * Read calls is one change, not forty, because it is one visit to the filing cabinet: that is
+ * already what Activity.since means, and it is what lets a whole day fit in one message.
+ *
+ * `kind` is null when the agent stopped doing anything the world has scenery for, which is how a
+ * replayed agent returns to its seat. Absent is not the same as unknown here.
+ */
+export interface ReplayChange {
+  agentId: string;
+  at: number;
+  kind: ActivityKind | null;
+  noteId?: string;
+}
+
+/**
+ * Everything the client needs to replay a window, in one message.
+ *
+ * `agents` carry positions already, because the server holds the layout and running it here means
+ * the client swaps one list and every layer, the minimap and the top bar follow unchanged. They are
+ * laid out on TODAY's rooms: cubicles come from projects, which change rarely, so a past day is
+ * replayed in the present office and a project created since simply has an empty room.
+ */
+export interface ReplayTimeline {
+  from: number;
+  to: number;
+  agents: Agent[];
+  changes: ReplayChange[];
+  /** Transcripts the index knew about but could not be read now. Never fatal, matching the index. */
+  unreadable: number;
+}
+
 export interface Agent {
   id: string;               // sessionId, or `${sessionId}/${agentId}` for subagents
   kind: 'session' | 'subagent';

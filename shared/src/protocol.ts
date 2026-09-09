@@ -1,4 +1,4 @@
-import type { Agent, Cubicle, Desk, Note, NoteLink, PermissionContext, SessionSummary, TailLine, Vault, WorldState, WorldEvent } from './types.js';
+import type { Agent, Cubicle, Desk, Note, NoteLink, PermissionContext, ReplayTimeline, SessionSummary, TailLine, Vault, WorldState, WorldEvent } from './types.js';
 
 export type ServerMessage =
   | { type: 'snapshot'; state: WorldState }
@@ -35,7 +35,8 @@ export type ServerMessage =
   | { type: 'history:sessions'; sessions: SessionSummary[]; unreadable: number }
   // Sent once after the replay, so a reconnecting page knows which of the events it just received
   // it has already dealt with. Without this a refresh shows a cleared backlog as unread again.
-  | { type: 'event:read'; ids: string[] };
+  | { type: 'event:read'; ids: string[] }
+  | { type: 'replay:timeline'; timeline: ReplayTimeline };
 
 // The control messages carry the server run's control token; the read-only ones do not. Optional
 // in the type because the sender fills it in centrally (client/src/net/wsClient.ts) rather than at
@@ -81,6 +82,9 @@ export type ClientMessage =
   // Not token gated: reading the list of sessions already on disk is a read, and the read-only half
   // of this socket has never required the token.
   | { type: 'history:sessions' }
+  // Read only, so no control token: it reads transcripts the server already indexes and writes
+  // nothing. Same posture as history:sessions.
+  | { type: 'replay:timeline'; from: number; to: number }
   // Token gated. Unlike client:presence, which is ephemeral and describes the client, this writes
   // durable state to disk that changes what a later session is told it has already seen.
   | ({ type: 'event:read'; id: string } & ControlToken)

@@ -554,6 +554,71 @@ describe('startServer history:sessions', () => {
   });
 });
 
+// The replay window arrives through one message and is answered from the transcripts on disk. Like
+// history:sessions it is a READ, so it must work with no control token; unlike it, it can be asked
+// to walk an unbounded amount of history, which is what the window cap is for.
+describe('startServer replay:timeline', () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  const started = Date.parse('2026-09-02T01:30:00.000Z');
+
+  async function bootWithHistory() {
+    const home = await makeClaudeHome();
+    await writeSession(home, '/Users/me/Workspace/warehouse-tools', 's1', [L.customTitle, L.userPrompt, L.assistantToolUse, L.assistantText], Date.parse('2026-09-02T01:33:00.000Z'));
+    const cacheDir = await mkdtemp(join(tmpdir(), 'aw-ws-replay-'));
+    const index = new SessionIndex({ claudeHome: home, cachePath: join(cacheDir, 'index.json') });
+    await index.refresh();
+    const a = new FakeAgents();
+    const v = new FakeVault();
+    const store = new WorldStore(a as any, v as any);
+    server = await startServer({ port: 0, claudeHome: home } as Config, store, v as any, stubController(), index, await freshEventLog());
+    return server.port;
+  }
+
+  async function openWs(port: number) {
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
+    const nextMessage = messageQueue(ws);
+    await new Promise<void>((resolve, reject) => { ws.once('open', () => resolve()); ws.once('error', reject); });
+    expect((await nextMessage()).type).toBe('snapshot');
+    expect((await nextMessage()).type).toBe('event:read');
+    return { ws, nextMessage };
+  }
+
+  it('answers the asking socket with a timeline, and carries no token requirement', async () => {
+    const port = await bootWithHistory();
+    const { ws, nextMessage } = await openWs(port);
+    // No token on purpose: reading a past day writes nothing.
+    ws.send(JSON.stringify({ type: 'replay:timeline', from: started - 60_000, to: started + DAY - 60_000 }));
+    const reply = await nextMessage();
+    expect(reply.type).toBe('replay:timeline');
+    expect(reply.timeline.agents.map((a: any) => a.id)).toEqual(['s1']);
+    // The transcript's one tool_use is a Bash, so the day has a trip to the terminal in it, and
+    // the assistant text that follows walks the ghost back to its seat as a null kind.
+    expect(reply.timeline.changes.map((c: any) => c.kind)).toEqual(['terminal', null]);
+    expect(reply.timeline.unreadable).toBe(0);
+    ws.close();
+  });
+
+  it('refuses a window whose end is not after its start', async () => {
+    const port = await bootWithHistory();
+    const { ws, nextMessage } = await openWs(port);
+    ws.send(JSON.stringify({ type: 'replay:timeline', from: started, to: started - 1000 }));
+    const reply = await nextMessage();
+    expect(reply.type).toBe('error');
+    expect(reply.message).toMatch(/from before a to/);
+    ws.close();
+  });
+
+  it('refuses a window wider than a day', async () => {
+    const port = await bootWithHistory();
+    const { ws, nextMessage } = await openWs(port);
+    ws.send(JSON.stringify({ type: 'replay:timeline', from: started, to: started + DAY + 1 }));
+    const reply = await nextMessage();
+    expect(reply.type).toBe('error');
+    expect(reply.message).toMatch(/capped at 24 hours/);
+    ws.close();
+  });
+});
+
 describe('startServer event log', () => {
   const worldEvent = (over: Partial<WorldEvent> = {}): WorldEvent => ({
     id: 'e1', kind: 'turn:ended', agentId: 'a1', agentName: 'demo-ab12',
