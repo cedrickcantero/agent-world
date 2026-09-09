@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import { LIBRARY_GAP, SLOT_W, TILE, normalizePathForCompare } from '@agent-world/shared';
 import type { Activity, Agent, Cubicle, Desk, MapDimensions, Note, Position, Vault } from '@agent-world/shared';
-import { pathKey } from './paths.js';
+import { pathKey } from '../paths.js';
 
 const FLOOR_X = 2, FLOOR_Y = 3, FLOOR_COLS = 8, DIVIDER_X_MIN = 23, SHELVES_PER_ROW = 24, MIN_H = 20;
 

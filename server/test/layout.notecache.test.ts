@@ -12,7 +12,7 @@ vi.mock('../src/paths.js', async () => {
 });
 
 import { pathKey } from '../src/paths.js';
-import { Layout } from '../src/layout.js';
+import { Layout } from '../src/world/layout.js';
 
 const pathKeyMock = pathKey as unknown as ReturnType<typeof vi.fn>;
 

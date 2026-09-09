@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { mkdtemp, mkdir, writeFile, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Layout } from '../src/layout.js';
+import { Layout } from '../src/world/layout.js';
 import type { Agent, Note, Vault } from '@agent-world/shared';
 
 const agentWith = (activity: unknown): Agent => ({

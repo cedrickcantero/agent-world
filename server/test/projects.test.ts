@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { mkdtemp, mkdir, writeFile, symlink, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { discoverProjects } from '../src/projects.js';
+import { discoverProjects } from '../src/projects/projects.js';
 
 describe('discoverProjects', () => {
   // The root is realpath'd here because discoverProjects now resolves what it returns: on macOS

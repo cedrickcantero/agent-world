@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import type { Agent, Note, Vault } from '@agent-world/shared';
 import { TILE } from '@agent-world/shared';
-import { Layout } from '../src/layout.js';
+import { Layout } from '../src/world/layout.js';
 
 const agent = (id: string, project: string, parentId?: string): Agent => ({
   id, kind: parentId ? 'subagent' : 'session', parentId, name: id, project, cwd: `/w/${project}`, startedAt: 0, lastActivityAt: 0,

@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import type { Agent, Note, NoteLink, ServerMessage, TailLine, Vault, WorldState } from '@agent-world/shared';
-import type { AgentTracker } from './claude/agentTracker.js';
-import type { VaultTracker } from './vault/vaultTracker.js';
+import type { AgentTracker } from '../claude/agentTracker.js';
+import type { VaultTracker } from '../vault/vaultTracker.js';
 import { Layout, type LayoutResult, type ProjectInput } from './layout.js';
 
 export class WorldStore extends EventEmitter {

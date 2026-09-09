@@ -2,7 +2,7 @@ import { describe, it, expect, afterEach } from 'vitest';
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ProjectWatcher } from '../src/projectWatcher.js';
+import { ProjectWatcher } from '../src/projects/projectWatcher.js';
 
 let watcher: ProjectWatcher | null = null;
 afterEach(async () => { await watcher?.stop(); watcher = null; });

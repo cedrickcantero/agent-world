@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { watch, type FSWatcher } from 'chokidar';
 import { discoverProjects as discoverProjectsImpl } from './projects.js';
-import type { ProjectInput } from './layout.js';
+import type { ProjectInput } from '../world/layout.js';
 
 export interface ProjectWatcherOpts {
   roots: string[];

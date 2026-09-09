@@ -1,6 +1,6 @@
 import { readdir, stat } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
-import { realPath } from './paths.js';
+import { realPath } from '../paths.js';
 
 async function isDirectory(p: string): Promise<boolean> {
   try { return (await stat(p)).isDirectory(); } catch { return false; }
