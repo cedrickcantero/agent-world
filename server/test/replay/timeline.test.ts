@@ -81,6 +81,27 @@ describe('buildTimeline', () => {
     expect(out.changes.map((c) => c.kind)).toEqual(['terminal']);
   });
 
+  it('includes a session that started inside the window and is still running past it', async () => {
+    // The other half of the overlap guarantee, and the half an endedAt-only filter actually drops.
+    // The previous test's session has its endedAt INSIDE the window, so a filter of
+    // `endedAt >= from && endedAt <= to` (the exact perDay bucketing bug the spec warns against)
+    // would still select it, leaving that half of the overlap filter unguarded. This session's
+    // startedAt is inside the window and its endedAt is an hour AFTER `to`: it is still running
+    // when the day's window closes, which is exactly the case an endedAt-only filter loses.
+    const home = await makeClaudeHome();
+    await writeSession(home, '/w/repo', 'stillRunning', [tool(0, 'Bash', { command: 'npm test' })]);
+
+    const out = await buildTimeline({
+      from: T0 - 1000, to: T0 + DAY, claudeHome: home, notes: [], vaults: [], layout: layoutOf(),
+      sessions: [summary({
+        sessionId: 'stillRunning', cwd: '/w/repo', startedAt: T0 + 1000, endedAt: T0 + DAY + 3_600_000,
+      })],
+    });
+
+    expect(out.agents.map((a) => a.id)).toEqual(['stillRunning']);
+    expect(out.changes.map((c) => c.kind)).toEqual(['terminal']);
+  });
+
   it('leaves a session outside the window alone and never opens its transcript', async () => {
     const home = await makeClaudeHome();
     const inside = await writeSession(home, '/w/repo', 'inside', [tool(0, 'Bash', { command: 'ls' })]);

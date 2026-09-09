@@ -35,8 +35,13 @@ const ALLOWED_PERMISSION_MODES = new Set(['default', 'acceptEdits', 'plan']);
 /** The widest window one replay:timeline request may ask for. A replay is entered from a day bar,
  *  so a day is the whole of what the client can want, and the cap is what stops a hand-written
  *  request from walking a month of transcripts (853MB across about a thousand files on the machine
- *  this was measured on) in a single message handler. */
-const REPLAY_MAX_WINDOW_MS = 24 * 60 * 60 * 1000;
+ *  this was measured on) in a single message handler.
+ *
+ *  Named REPLAY_TIMELINE, not REPLAY_MAX, on purpose: this file also has a REPLAY_MAX further down,
+ *  which is the event-log backlog size sent on connect and predates the replay:timeline feature
+ *  entirely. The two are unrelated caps on unrelated things; a name that differed only by a suffix
+ *  was too easy to confuse from a screen away. */
+const REPLAY_TIMELINE_MAX_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 async function isDirectory(path: string): Promise<boolean> {
   try { return (await stat(path)).isDirectory(); } catch { return false; }
@@ -178,6 +183,8 @@ export async function startServer(cfg: Config, store: WorldStore, vault: VaultTr
 
   // How many of the log's most recent events are replayed to a freshly connected client. Matches
   // the client's own EVENT_MAX, so a replay can never be longer than the list it is refilling.
+  // Unrelated to REPLAY_TIMELINE_MAX_WINDOW_MS above (the replay:timeline window cap, a different
+  // feature entirely): this one predates it and only bounds the event-log backlog sent on connect.
   const REPLAY_MAX = 50;
 
   /**
@@ -343,7 +350,7 @@ export async function startServer(cfg: Config, store: WorldStore, vault: VaultTr
           if (typeof msg.from !== 'number' || typeof msg.to !== 'number' || !(msg.to > msg.from)) {
             return send(socket, { type: 'error', message: 'replay:timeline needs a from before a to' });
           }
-          if (msg.to - msg.from > REPLAY_MAX_WINDOW_MS) {
+          if (msg.to - msg.from > REPLAY_TIMELINE_MAX_WINDOW_MS) {
             return send(socket, { type: 'error', message: 'replay window is capped at 24 hours' });
           }
           const timeline = await buildTimeline({

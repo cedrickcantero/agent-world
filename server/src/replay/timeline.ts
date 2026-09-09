@@ -71,9 +71,11 @@ export async function buildTimeline(opts: BuildTimelineOptions): Promise<ReplayT
   const changes: ReplayChange[] = [];
   let unreadable = 0;
 
-  // Sequential on purpose. Each transcript's lines are held in memory only while its own fold runs
-  // (see below), so reading the window's files one at a time bounds that to the single largest
-  // transcript rather than to the sum of everything the day touched.
+  // Sequential on purpose, though not for the memory reason this used to be. Since changeFolder is
+  // pushed one line at a time (see below), a transcript's lines are never collected into an array at
+  // all, so running sessions in parallel would not raise the per-transcript peak the way it used to.
+  // What sequential still buys is a bounded number of open read streams: the window's files are
+  // opened one at a time instead of a busy day's dozen-plus transcripts all being read at once.
   for (const s of selected) {
     // The ghost is pushed whatever happens next: the session ran inside the window, which is a fact
     // about the day, and a transcript we could not read costs its movements, not its existence. A
@@ -82,25 +84,47 @@ export async function buildTimeline(opts: BuildTimelineOptions): Promise<ReplayT
     agents.push(ghostFor(s));
     const path = transcripts.get(s.sessionId);
     if (!path) { unreadable++; continue; }
-    try {
-      // changeFolder is pushed one line at a time as readline hands them over, so the transcript is
-      // NEVER collected into an array first: at most one line is alive at once, plus the already-
-      // collapsed change list the folder is building, which is small by construction (a whole 57.6
-      // MB transcript folds down to under a thousand entries). This is the fix for the memory spike
-      // foldChanges' synchronous-Iterable signature used to force: see the comment on changeFolder
-      // in changes.ts for the measured before/after.
-      const folder = changeFolder(s.sessionId, noteIdFor);
-      for await (const line of read(path)) folder.push(line);
-      // Every line was pushed, never a filtered subset: finish clamps to the window at the END, so
-      // the last change from BEFORE `from` is what shows an agent already at the terminal as the
-      // window opens. Pre-filtering by timestamp here would leave that clamp with nothing to carry
-      // in.
-      changes.push(...folder.finish(from, to));
-    } catch {
+    // changeFolder is pushed one line at a time as readline hands them over, so the transcript is
+    // NEVER collected into an array first: at most one line is alive at once, plus the already-
+    // collapsed change list the folder is building, which is small by construction (a whole 57.6
+    // MB transcript folds down to under a thousand entries). This is the fix for the memory spike
+    // foldChanges' synchronous-Iterable signature used to force: see the comment on changeFolder
+    // in changes.ts for the measured before/after.
+    const folder = changeFolder(s.sessionId, noteIdFor);
+    // The catch below has to mean exactly one thing: the transcript itself could not be read (gone
+    // between the directory walk and here, a permission error, a stream failure). It must NOT also
+    // catch a failure inside the fold or the clamp, because those are not "this file is unreadable",
+    // they are a bug in this code, and reporting them as an unreadable transcript would hide that bug
+    // behind a count nobody investigates. So only the iterator's own `next()` is wrapped: that is the
+    // one call that actually touches the filesystem on each step. `folder.push` runs OUTSIDE the try,
+    // so an error out of it propagates instead of being mis-attributed.
+    const iterator = read(path)[Symbol.asyncIterator]();
+    let readFailed = false;
+    for (;;) {
+      let step: IteratorResult<string>;
+      try {
+        step = await iterator.next();
+      } catch {
+        readFailed = true;
+        break;
+      }
+      if (step.done) break;
+      folder.push(step.value);
+    }
+    if (readFailed) {
       // One unreadable transcript is a gap in a day, never a reason to abandon the rest: the same
       // posture the history index takes for the same files.
       unreadable++;
+      continue;
     }
+    // Every line was pushed, never a filtered subset: finish clamps to the window at the END, so
+    // the last change from BEFORE `from` is what shows an agent already at the terminal as the
+    // window opens. Pre-filtering by timestamp here would leave that clamp with nothing to carry
+    // in. Not wrapped in the read try/catch above, and deliberately not wrapped in a try/catch of
+    // its own either: a RangeError from spreading a very large change array, or any other failure
+    // here, is this code's problem, not a bad transcript's, and should surface rather than be
+    // folded into `unreadable`.
+    changes.push(...folder.finish(from, to));
   }
 
   // Across every session, so the client can walk the list once and never has to interleave.
