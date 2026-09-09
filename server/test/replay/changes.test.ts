@@ -231,6 +231,22 @@ describe('foldChanges', () => {
     expect(out).toEqual([]);
   });
 
+  it('pins the staleness bound at exactly four seconds, so widening it is a deliberate choice', () => {
+    // STALE_MS is chosen to match the live world's RETURN_MS, not derived from a gap in the corpus:
+    // real gaps land at all scales, including one just 17 seconds stale. Nothing else in this file
+    // pins the bound tightly enough to catch a widening: the existing edge test below is stale by
+    // only one second, which a shrink of the bound breaks but a widening sails past. This test's
+    // evidence is stale by exactly one millisecond more than STALE_MS, so it fails the instant the
+    // bound moves in either direction, and it must keep failing for any widened value at least this
+    // large, since a wider bound would then accept the same evidence and seat the ghost.
+    const from = T0 + 10_000;
+    const out = foldChanges('s1', [
+      tool(0, 'Bash', { command: 'just past the bound' }),
+      result(5.999), // lastAt = from - 4001ms: four seconds stale, plus one millisecond.
+    ], notes, from, from + 3_600_000);
+    expect(out).toEqual([]);
+  });
+
   it('reports nothing for a transcript entirely after the window', () => {
     const out = foldChanges('s1', [
       tool(1_000, 'Bash', { command: 'later' }), result(1_001),

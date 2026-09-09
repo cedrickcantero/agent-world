@@ -40,13 +40,16 @@ interface Folded { change: ReplayChange; lastAt: number }
  * the window and said nothing more until well inside it, which is precisely the case where the live
  * world would already have walked the agent home.
  *
- * WHAT THE EXACT VALUE COSTS, measured over every one of the 59 replayable days on the development
- * machine: seven clamps fire with no bound at all, four with this one. The three it rejects are
- * 12.5, 14.2 and 20.5 hours stale, each one a Bash from most of a day earlier that would otherwise
- * have seated a ghost at the terminal for the whole of the next replayed day. Nothing in the corpus
- * lands between four seconds and twelve hours, so the population is bimodal and the precise number
- * is not doing delicate work: anything from a few seconds to a few hours separates the same two
- * groups. Four seconds is chosen because it is the live world's number rather than a new one.
+ * WHAT THE EXACT VALUE COSTS. A re-review of the corpus found this comment's earlier claim false:
+ * the population of rejected gaps is not bimodal. One rejected gap sits at 17.0 seconds stale
+ * (session 2302716b, 2026-08-27), well inside the range an earlier version of this comment claimed
+ * was empty, so there is no clean gap in the data for four seconds to be measuring. The value is
+ * kept anyway, not because the corpus draws a boundary there but because it is RETURN_MS, the live
+ * world's own answer to how long an agent lingers before walking back to its seat. That makes four
+ * seconds a deliberate judgement inherited from the live world, not a number this comment can derive
+ * from measurement, so no specific count is restated here: the corpus is live, and any count written
+ * down will drift. See changes.test.ts for a test that pins this exact value: evidence just past
+ * four seconds stale must not seat a ghost, so widening the bound has to be a deliberate choice too.
  */
 const STALE_MS = 4000;
 
