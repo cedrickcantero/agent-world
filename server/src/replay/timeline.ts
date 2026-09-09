@@ -100,16 +100,32 @@ export async function buildTimeline(opts: BuildTimelineOptions): Promise<ReplayT
     // so an error out of it propagates instead of being mis-attributed.
     const iterator = read(path)[Symbol.asyncIterator]();
     let readFailed = false;
-    for (;;) {
-      let step: IteratorResult<string>;
-      try {
-        step = await iterator.next();
-      } catch {
-        readFailed = true;
-        break;
+    try {
+      for (;;) {
+        let step: IteratorResult<string>;
+        try {
+          step = await iterator.next();
+        } catch {
+          readFailed = true;
+          break;
+        }
+        if (step.done) break;
+        folder.push(step.value);
       }
-      if (step.done) break;
-      folder.push(step.value);
+    } finally {
+      // JavaScript generators do NOT run their `finally` block on abandonment or garbage
+      // collection, only on exhaustion (done: true) or an explicit `.return()`/`.throw()`. This
+      // loop is driven through a manual iterator specifically so `folder.push` can throw (the
+      // fold error the narrow catch above is deliberately letting propagate) without that being
+      // mis-reported as an unreadable transcript. But if it throws while `iterator` is still
+      // suspended inside streamLines's own `try`, leaving here without finalising it would skip
+      // streamLines's `finally`, which is the one that calls `rl.close()` and `stream.destroy()`.
+      // That leaks an open readline interface and a file descriptor for every such error.
+      // Calling `iterator.return?.()` here finalises the generator on EVERY exit path, normal
+      // exhaustion, a read error, or a throw from the fold, so do not simplify this away by
+      // moving it into only one branch: a generator that already reached done: true or was
+      // already finalised by a thrown `next()` simply no-ops on a second `.return()` call.
+      await iterator.return?.();
     }
     if (readFailed) {
       // One unreadable transcript is a gap in a day, never a reason to abandon the rest: the same
