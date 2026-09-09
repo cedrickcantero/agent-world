@@ -22,9 +22,11 @@ const same = (a: Target, b: Target) => a.kind === b.kind && a.noteId === b.noteI
  * erase every library visit from the replay, which is the one destination worth crossing the map
  * for. Resolving here, before comparing, is what keeps replay honest about where an agent went.
  *
- * The fold runs over the WHOLE transcript and filters at the end rather than skipping lines outside
- * the window as it goes. That matters: an agent that started a Bash before the window opened is
- * still at the terminal when it opens, and a fold that ignored the earlier line would lose that.
+ * The fold runs over the WHOLE transcript and CLAMPS to the window at the end, rather than skipping
+ * lines outside the window as it goes, and rather than a plain filter over the finished list. That
+ * distinction matters: an agent that started a Bash before the window opened is still at the
+ * terminal when it opens, and a filter would drop that entry because it happened before `from`, even
+ * though it is exactly the state the window needs to open on. Clamping keeps it, moved to `from`.
  */
 export function foldChanges(
   agentId: string,
@@ -51,5 +53,27 @@ export function foldChanges(
     if (next.noteId) change.noteId = next.noteId;
     all.push(change);
   }
-  return all.filter((c) => c.at >= from && c.at <= to);
+
+  // Everything the fold produced strictly before the window opens, and everything from `from`
+  // through `to` unchanged. Anything after `to` is simply dropped: the window does not need to know
+  // the future.
+  const before = all.filter((c) => c.at < from);
+  const within = all.filter((c) => c.at >= from && c.at <= to);
+  const last = before[before.length - 1];
+
+  // No activity landed before the window at all, so there is nothing to clamp in. What fell inside
+  // the window, if anything, is the whole answer.
+  if (!last) return within;
+
+  // A clamped entry whose kind is null would say "the agent was doing nothing when the window
+  // opened." That is already the fold's implicit starting condition: `current` begins as
+  // `{ kind: null }` above and is never itself emitted, only the first REAL kind that follows it is.
+  // Emitting a null clamp here would break that symmetry for no gain, since a replay client with no
+  // change at all for an agent already has to treat it as idle by default. So it is dropped, not kept.
+  if (last.kind === null) return within;
+
+  // Otherwise the last pre-window change is still the agent's true state as the window opens: it
+  // gets carried in as the leading entry, its `at` moved to `from` so it reads as "here, now" rather
+  // than a moment the window never actually covers.
+  return [{ ...last, at: from }, ...within];
 }

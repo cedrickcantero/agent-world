@@ -95,11 +95,50 @@ describe('foldChanges', () => {
   });
 
   it('keeps only changes inside the window', () => {
+    // This scenario is exactly the shape the review flagged: a Bash before the window opens, then a
+    // Read that changes kind inside it. The old assertion here only checked the kinds and only
+    // expected 'files', which happened to pass under a plain filter for the wrong reason (the
+    // pre-window Bash was silently dropped, not correctly clamped). The correct behavior keeps BOTH:
+    // the pre-window state, clamped to `from`, and the in-window change that follows it, in order.
     const out = foldChanges('s1', [
       tool(0, 'Bash', { command: 'early' }),
       tool(600, 'Read', { file_path: '/w/a.ts' }),
     ], notes, T0 + 300_000, T0 + 900_000);
-    expect(out.map((c) => c.kind)).toEqual(['files']);
+    expect(out).toEqual([
+      { agentId: 's1', at: T0 + 300_000, kind: 'terminal' },
+      { agentId: 's1', at: T0 + 600_000, kind: 'files' },
+    ]);
+  });
+
+  it('clamps an activity that started before the window and continues unchanged into it', () => {
+    // The review's reproduction: two Bash calls of the SAME kind fold into a single change at t=0,
+    // so nothing new ever happens inside the window. A plain filter over the finished list drops that
+    // one change because it falls before `from`, and reports the agent as gone for the whole window
+    // even though it never left the terminal. Clamping must keep it, moved to `from`.
+    const out = foldChanges('s1', [
+      tool(0, 'Bash', { command: 'early' }),
+      tool(600, 'Bash', { command: 'still going' }),
+    ], notes, T0 + 300_000, T0 + 900_000);
+    expect(out).toEqual([{ agentId: 's1', at: T0 + 300_000, kind: 'terminal' }]);
+  });
+
+  it('reports nothing for a transcript entirely before the window whose last state is null', () => {
+    // Decision from the review: a clamped null entry would say "the agent was doing nothing when the
+    // window opened," which is already the implicit default for an agent with no changes at all, so
+    // it is dropped rather than emitted. A transcript that goes idle (a text-only entry, no tool_use)
+    // before the window even opens must therefore report nothing, not a null entry pinned to `from`.
+    const out = foldChanges('s1', [
+      tool(0, 'Bash', { command: 'ls' }),
+      text(30),
+    ], notes, T0 + 300_000, T0 + 900_000);
+    expect(out).toEqual([]);
+  });
+
+  it('reports nothing for a transcript entirely after the window', () => {
+    const out = foldChanges('s1', [
+      tool(1_000, 'Bash', { command: 'later' }),
+    ], notes, T0 + 300_000, T0 + 900_000);
+    expect(out).toEqual([]);
   });
 
   it('returns nothing for an empty transcript', () => {
