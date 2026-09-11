@@ -247,7 +247,9 @@ describe('AgentLayer replay: which agents get sprites', () => {
   it('a ghost with a settled activity is walked to the prop, using the replay cursor rather than wall clock', () => {
     const store = new Store();
     store.state = { ...store.state, cubicles: [cub] };
-    const tl = timeline([ghost('g1')], [{ agentId: 'g1', at: T0, kind: 'terminal' }]);
+    // Evidence runs past the instants this test probes, so the linger never enters into it: what
+    // is under test is the settle window measured against the CURSOR.
+    const tl = timeline([ghost('g1')], [{ agentId: 'g1', at: T0, kind: 'terminal', lastAt: T0 + WINDOW_MS }]);
     store.replay = replayAt(tl, T0);
     const { overlay } = newOverlay();
     const scene = fakeScene();
@@ -285,8 +287,11 @@ describe('AgentLayer replay: scrubbing to an instant agrees with playing up to i
     const store = new Store();
     store.state = { ...store.state, cubicles: [cub] };
     const tl = timeline([ghost('g1')], [
-      { agentId: 'g1', at: T0, kind: 'terminal' },
-      { agentId: 'g1', at: T0 + 10_000, kind: null },
+      // The terminal is reported until 10s in, and the agent then goes quiet, so its linger runs
+      // from 10s and expires at 14s: AFTER is inside the window where a frame cache and the derived
+      // rule would disagree.
+      { agentId: 'g1', at: T0, kind: 'terminal', lastAt: T0 + 10_000 },
+      { agentId: 'g1', at: T0 + 10_000, kind: null, lastAt: T0 + 10_000 },
     ]);
     store.replay = replayAt(tl, T0);
     const { overlay } = newOverlay();

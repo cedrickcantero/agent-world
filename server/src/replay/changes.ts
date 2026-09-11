@@ -9,15 +9,6 @@ interface Target { kind: ActivityKind | null; noteId?: string }
 
 const same = (a: Target, b: Target) => a.kind === b.kind && a.noteId === b.noteId;
 
-/** One change, plus the timestamp of the LAST record that still supported it.
- *
- *  The two differ, and only the second can answer "was the agent still there?". A change's `at` is
- *  the moment an activity STARTED; `lastAt` is the moment the transcript last said anything
- *  consistent with it still running, which for a long tool call is its tool_result and for a run of
- *  repeated calls is the final one. `lastAt` never reaches the client; it exists only so `finish`
- *  can decide whether a pre-window change is still true when the window opens. See STALE_MS. */
-interface Folded { change: ReplayChange; lastAt: number }
-
 /**
  * How far the last evidence for an activity may sit before a window opens and still seat a ghost at
  * that prop when it does.
@@ -84,9 +75,9 @@ export function changeFolder(
   // entries (916, measured), so keeping the change list in memory is nothing like keeping the lines
   // it came from. `current` is the target the fold is presently sitting on, used only to decide
   // whether the NEXT line is a continuation (skip it) or a genuine change (emit it). Each entry
-  // carries its evidence timestamp alongside the change itself (see Folded); that half is internal
-  // and is stripped by finish before anything leaves this function.
-  const all: Folded[] = [];
+  // carries its own evidence timestamp in `lastAt`, which goes out on the wire with it: the client
+  // needs it to place an agent the way the live world would (see ReplayChange in shared).
+  const all: ReplayChange[] = [];
   let current: Target = { kind: null };
 
   /** This record supports the change the fold is already sitting on rather than replacing it, so it
@@ -135,9 +126,11 @@ export function changeFolder(
     // agent has demonstrably not left, so the evidence line moves.
     if (same(next, current)) { touch(entry.at); return; }
     current = next;
-    const change: ReplayChange = { agentId, at: entry.at, kind: next.kind };
+    // lastAt starts equal to at: an activity seen once was last seen when it started. touch() moves
+    // it forward for every later record that still supports it.
+    const change: ReplayChange = { agentId, at: entry.at, kind: next.kind, lastAt: entry.at };
     if (next.noteId) change.noteId = next.noteId;
-    all.push({ change, lastAt: entry.at });
+    all.push(change);
   }
 
   // Everything pushed so far, clamped to one window. Callable once every line has been pushed; the
@@ -147,8 +140,8 @@ export function changeFolder(
     // Everything the fold produced strictly before the window opens, and everything from `from`
     // through `to` unchanged. Anything after `to` is simply dropped: the window does not need to
     // know the future.
-    const before = all.filter((f) => f.change.at < from);
-    const within = all.filter((f) => f.change.at >= from && f.change.at <= to).map((f) => f.change);
+    const before = all.filter((c) => c.at < from);
+    const within = all.filter((c) => c.at >= from && c.at <= to);
     const last = before[before.length - 1];
 
     // No activity landed before the window at all, so there is nothing to clamp in. What fell inside
@@ -161,7 +154,7 @@ export function changeFolder(
     // is. Emitting a null clamp here would break that symmetry for no gain, since a replay client
     // with no change at all for an agent already has to treat it as idle by default. So it is
     // dropped, not kept.
-    if (last.change.kind === null) return within;
+    if (last.kind === null) return within;
 
     // Old evidence is not evidence. `lastAt` is the last record that still said this activity was
     // running, and it may fall on either side of `from`: a tool that started before the window and
@@ -174,7 +167,11 @@ export function changeFolder(
     // Otherwise the last pre-window change is still the agent's true state as the window opens: it
     // gets carried in as the leading entry, its `at` moved to `from` so it reads as "here, now"
     // rather than a moment the window never actually covers.
-    return [{ ...last.change, at: from }, ...within];
+    // `at` moves to `from`, but lastAt does NOT: it is a fact about the transcript, not about the
+    // window, and the client's linger measures from it. Moving it would claim the activity was
+    // still being reported at the moment the window opened, which is the very thing STALE_MS above
+    // just finished checking.
+    return [{ ...last, at: from }, ...within];
   }
 
   return { push, finish };

@@ -103,8 +103,21 @@ const replayTimeline = (from: number, to: number): ReplayTimeline => {
       position: { x: 2 * TILE + TILE / 2, y: 4 * TILE + TILE / 2 },
     }],
     changes: [
-      { agentId: REPLAY_GHOST_ID, at: from + Math.round(span * 0.25), kind: 'terminal' },
-      { agentId: REPLAY_GHOST_ID, at: from + Math.round(span * 0.75), kind: null },
+      // The terminal runs until it stops: lastAt is the half way mark, so the agent is at the prop
+      // for the middle of the window and back in its chair well before the end. Scrubbing tests
+      // depend on there being somewhere to be and somewhere not to be.
+      {
+        agentId: REPLAY_GHOST_ID,
+        at: from + Math.round(span * 0.25),
+        kind: 'terminal',
+        lastAt: from + Math.round(span * 0.5),
+      },
+      {
+        agentId: REPLAY_GHOST_ID,
+        at: from + Math.round(span * 0.75),
+        kind: null,
+        lastAt: from + Math.round(span * 0.75),
+      },
     ],
     unreadable: 0,
   };

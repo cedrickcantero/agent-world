@@ -75,6 +75,20 @@ export interface ReplayChange {
   at: number;
   kind: ActivityKind | null;
   noteId?: string;
+  /**
+   * The last moment the transcript still said this activity was running.
+   *
+   * `at` is when an activity STARTED; this is when it was last seen. For a long tool call that is
+   * its tool_result, and for a run of repeated calls the final one. The two differ, and only this
+   * one can answer "was the agent still there", which is the question every placement rule in the
+   * live world actually asks: AgentLayer lingers at a prop for RETURN_MS after the last SIGHTING of
+   * an activity, not after the next thing the agent did.
+   *
+   * Without it the client had to infer the end of an activity from the start of whatever followed,
+   * which is a different moment, and replay drew an agent in a different place from where the live
+   * world would have drawn the same session. Equal to `at` for an activity seen exactly once.
+   */
+  lastAt: number;
 }
 
 /**

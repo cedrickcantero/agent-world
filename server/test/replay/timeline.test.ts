@@ -271,7 +271,8 @@ describe('buildTimeline', () => {
     });
 
     expect(out.agents.map((a) => a.id)).toEqual(['shared']);
-    expect(out.changes).toEqual([{ agentId: 'shared', at: T0, kind: 'terminal' }]);
+    // lastAt is the tool_result at 1s, the last record that still said the Bash was running.
+    expect(out.changes).toEqual([{ agentId: 'shared', at: T0, kind: 'terminal', lastAt: T0 + 1_000 }]);
   });
 
   it('keeps the largest copy when a session id appears in several projects', async () => {

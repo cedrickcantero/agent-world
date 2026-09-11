@@ -12,7 +12,7 @@ const T0 = Date.parse('2026-09-01T09:00:00.000Z');
 const T1 = T0 + 3_600_000;
 
 const change = (over: Partial<ReplayChange> = {}): ReplayChange =>
-  ({ agentId: 'g', at: T0, kind: 'terminal', ...over });
+  ({ agentId: 'g', at: T0, kind: 'terminal', lastAt: over.at ?? T0, ...over });
 
 const timeline = (over: Partial<ReplayTimeline> = {}): ReplayTimeline =>
   ({ from: T0, to: T1, agents: [agent('g', { startedAt: T0, lastActivityAt: T1 })], changes: [change()], unreadable: 0, ...over });

@@ -51,7 +51,7 @@ describe('foldChanges', () => {
       tool(9, 'Read', { file_path: '/w/c.ts' }),
       result(10), result(11), result(12),
     ], notes, WIDE.from, WIDE.to);
-    expect(out).toEqual([{ agentId: 's1', at: T0, kind: 'files' }]);
+    expect(out).toEqual([{ agentId: 's1', at: T0, kind: 'files', lastAt: T0 + 12_000 }]);
   });
 
   it('does not send the agent home between two tool calls', () => {
@@ -64,7 +64,7 @@ describe('foldChanges', () => {
       result(2),
       result(3),
     ], notes, WIDE.from, WIDE.to);
-    expect(out).toEqual([{ agentId: 's1', at: T0, kind: 'terminal' }]);
+    expect(out).toEqual([{ agentId: 's1', at: T0, kind: 'terminal', lastAt: T0 + 3_000 }]);
   });
 
   it('records a change when the kind actually changes', () => {
@@ -86,8 +86,10 @@ describe('foldChanges', () => {
       text(30),
     ], notes, WIDE.from, WIDE.to);
     expect(out).toEqual([
-      { agentId: 's1', at: T0, kind: 'terminal' },
-      { agentId: 's1', at: T0 + 30_000, kind: null },
+      // The terminal's last evidence is its tool_result at 1s, NOT the text reply at 30s that
+      // ended it: the agent stopped being at the terminal when the tool stopped reporting.
+      { agentId: 's1', at: T0, kind: 'terminal', lastAt: T0 + 1_000 },
+      { agentId: 's1', at: T0 + 30_000, kind: null, lastAt: T0 + 30_000 },
     ]);
   });
 
@@ -100,8 +102,8 @@ describe('foldChanges', () => {
       prompt(40),
     ], notes, WIDE.from, WIDE.to);
     expect(out).toEqual([
-      { agentId: 's1', at: T0, kind: 'terminal' },
-      { agentId: 's1', at: T0 + 40_000, kind: null },
+      { agentId: 's1', at: T0, kind: 'terminal', lastAt: T0 + 1_000 },
+      { agentId: 's1', at: T0 + 40_000, kind: null, lastAt: T0 + 40_000 },
     ]);
   });
 
@@ -118,7 +120,7 @@ describe('foldChanges', () => {
     const out = foldChanges('s1', [
       tool(0, 'Read', { file_path: '/vaults/v/one.md' }), result(1),
     ], notes, WIDE.from, WIDE.to);
-    expect(out).toEqual([{ agentId: 's1', at: T0, kind: 'library', noteId: 'v/one' }]);
+    expect(out).toEqual([{ agentId: 's1', at: T0, kind: 'library', noteId: 'v/one', lastAt: T0 + 1_000 }]);
   });
 
   it('treats a repo file and a note as two different visits', () => {
@@ -152,7 +154,7 @@ describe('foldChanges', () => {
     const out = foldChanges('s1', [
       '{ not json', tool(0, 'Bash', { command: 'ls' }), result(1),
     ], notes, WIDE.from, WIDE.to);
-    expect(out).toEqual([{ agentId: 's1', at: T0, kind: 'terminal' }]);
+    expect(out).toEqual([{ agentId: 's1', at: T0, kind: 'terminal', lastAt: T0 + 1_000 }]);
   });
 
   it('keeps only changes inside the window', () => {
@@ -172,8 +174,10 @@ describe('foldChanges', () => {
       tool(600, 'Read', { file_path: '/w/a.ts' }), result(601),
     ], notes, T0 + 300_000, T0 + 900_000);
     expect(out).toEqual([
-      { agentId: 's1', at: T0 + 300_000, kind: 'terminal' },
-      { agentId: 's1', at: T0 + 600_000, kind: 'files' },
+      // `at` is clamped to the window's start, lastAt is not: it is a fact about the transcript,
+      // and here it falls INSIDE the window because the long Bash returned at 310s.
+      { agentId: 's1', at: T0 + 300_000, kind: 'terminal', lastAt: T0 + 310_000 },
+      { agentId: 's1', at: T0 + 600_000, kind: 'files', lastAt: T0 + 601_000 },
     ]);
   });
 
@@ -186,7 +190,7 @@ describe('foldChanges', () => {
       tool(0, 'Bash', { command: 'early' }), result(1),
       tool(600, 'Bash', { command: 'still going' }), result(601),
     ], notes, T0 + 300_000, T0 + 900_000);
-    expect(out).toEqual([{ agentId: 's1', at: T0 + 300_000, kind: 'terminal' }]);
+    expect(out).toEqual([{ agentId: 's1', at: T0 + 300_000, kind: 'terminal', lastAt: T0 + 601_000 }]);
   });
 
   it('will not seat a ghost on an activity whose last evidence is far older than the window', () => {
@@ -201,7 +205,7 @@ describe('foldChanges', () => {
       result(1),
       tool(2 * 86_400 + 600, 'Read', { file_path: '/w/a.ts' }), result(2 * 86_400 + 601),
     ], notes, from, from + 3_600_000);
-    expect(out).toEqual([{ agentId: 's1', at: T0 + (2 * 86_400 + 600) * 1000, kind: 'files' }]);
+    expect(out).toEqual([{ agentId: 's1', at: T0 + (2 * 86_400 + 600) * 1000, kind: 'files', lastAt: T0 + (2 * 86_400 + 601) * 1000 }]);
   });
 
   it('still seats a ghost on an activity whose evidence reaches the edge of the window', () => {
@@ -215,7 +219,7 @@ describe('foldChanges', () => {
       tool(0, 'Bash', { command: 'a very long build' }),
       result(86_400 - 1),
     ], notes, from, from + 3_600_000);
-    expect(out).toEqual([{ agentId: 's1', at: from, kind: 'terminal' }]);
+    expect(out).toEqual([{ agentId: 's1', at: from, kind: 'terminal', lastAt: T0 + (86_400 - 1) * 1000 }]);
   });
 
   it('reports nothing for a transcript entirely before the window whose last state is null', () => {

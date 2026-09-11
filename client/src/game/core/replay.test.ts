@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import type { Agent, ReplayChange, ReplayTimeline } from '@agent-world/shared';
 import { worldAt } from './replay.js';
+import { RETURN_MS, SETTLE_MS } from './props.js';
 
 const T0 = Date.parse('2026-09-01T09:00:00.000Z');
 
@@ -10,218 +11,231 @@ const ghost = (id: string, startedAt: number, endedAt: number): Agent => ({
   messageable: false, owned: false, spriteIndex: 0, position: { x: 0, y: 0 },
 });
 
+/** `lastAt` defaults to `at`, which is what the server sends for an activity seen exactly once.
+ *  Tests that care about the linger pass it explicitly, because the linger measures from it. */
+const change = (over: Partial<ReplayChange> & { at: number }): ReplayChange =>
+  ({ agentId: 'a', kind: 'terminal', lastAt: over.at, ...over });
+
 const line = (agents: Agent[], changes: ReplayChange[]): ReplayTimeline =>
   ({ from: T0, to: T0 + 3_600_000, agents, changes, unreadable: 0 });
 
-describe('worldAt', () => {
+const one = (changes: ReplayChange[]) => line([ghost('a', T0, T0 + 600_000)], changes);
+const actAt = (changes: ReplayChange[], t: number) => worldAt(one(changes), t)[0].activity;
+
+describe('worldAt: who is present', () => {
   it('shows nobody before the first agent started', () => {
-    const tl = line([ghost('a', T0 + 600_000, T0 + 1_200_000)], []);
-    expect(worldAt(tl, T0)).toEqual([]);
+    expect(worldAt(line([ghost('a', T0 + 600_000, T0 + 1_200_000)], []), T0)).toEqual([]);
   });
 
   it('shows an agent whose span contains the instant', () => {
-    const tl = line([ghost('a', T0, T0 + 600_000)], []);
-    expect(worldAt(tl, T0 + 300_000).map((a) => a.id)).toEqual(['a']);
+    expect(worldAt(one([]), T0 + 300_000).map((a) => a.id)).toEqual(['a']);
   });
 
   it('drops an agent whose span has ended', () => {
-    const tl = line([ghost('a', T0, T0 + 600_000)], []);
-    expect(worldAt(tl, T0 + 600_001)).toEqual([]);
+    expect(worldAt(one([]), T0 + 600_001)).toEqual([]);
   });
 
-  // Both span comparisons are inclusive, and the three tests above cannot tell that from the
-  // strict form: they all probe instants well inside the span or a millisecond past its end. These
-  // two sit exactly on each edge, which is the only place the difference is visible. Without them a
-  // later edit to a strict comparison makes a session vanish for the frame it ended on, and the
-  // suite still reports green.
+  // Both span comparisons are inclusive, and the three above cannot tell that from the strict form:
+  // they all probe instants well inside the span or a millisecond past its end. These two sit
+  // exactly on each edge, which is the only place the difference is visible.
   it('includes an agent at the exact instant it started', () => {
-    const tl = line([ghost('a', T0 + 600_000, T0 + 1_200_000)], []);
-    expect(worldAt(tl, T0 + 600_000).map((a) => a.id)).toEqual(['a']);
+    expect(worldAt(line([ghost('a', T0 + 600_000, T0 + 1_200_000)], []), T0 + 600_000).map((a) => a.id)).toEqual(['a']);
   });
 
   it('includes an agent at the exact instant it ended', () => {
-    const tl = line([ghost('a', T0, T0 + 600_000)], []);
-    expect(worldAt(tl, T0 + 600_000).map((a) => a.id)).toEqual(['a']);
+    expect(worldAt(one([]), T0 + 600_000).map((a) => a.id)).toEqual(['a']);
   });
 
-  it('carries the change in force at the instant, with since set to its own time', () => {
-    // since must be the change's own time, in replay time, because AgentLayer decides whether to
-    // walk by comparing it against the now it is given, which Task 3 makes the replay cursor.
-    const tl = line([ghost('a', T0, T0 + 600_000)], [
-      { agentId: 'a', at: T0 + 10_000, kind: 'terminal' },
-    ]);
-    const [a] = worldAt(tl, T0 + 20_000);
-    expect(a.activity).toEqual({ kind: 'terminal', since: T0 + 10_000 });
-  });
-
-  it('takes the LAST change at or before the instant', () => {
-    const tl = line([ghost('a', T0, T0 + 600_000)], [
-      { agentId: 'a', at: T0 + 10_000, kind: 'terminal' },
-      { agentId: 'a', at: T0 + 20_000, kind: 'search' },
-    ]);
-    expect(worldAt(tl, T0 + 25_000)[0].activity?.kind).toBe('search');
-    expect(worldAt(tl, T0 + 15_000)[0].activity?.kind).toBe('terminal');
-  });
-
-  it('includes a change landing exactly on the instant', () => {
-    const tl = line([ghost('a', T0, T0 + 600_000)], [
-      { agentId: 'a', at: T0 + 10_000, kind: 'terminal' },
-    ]);
-    expect(worldAt(tl, T0 + 10_000)[0].activity?.kind).toBe('terminal');
-  });
-
-  it('leaves an agent with no activity when its change said the activity stopped', () => {
-    // A null kind is how plan 1 records an agent stopping, and absent activity is how the live
-    // world says "sitting at your seat", so a null change must produce no activity at all.
-    const tl = line([ghost('a', T0, T0 + 600_000)], [
-      { agentId: 'a', at: T0 + 10_000, kind: 'terminal' },
-      { agentId: 'a', at: T0 + 20_000, kind: null },
-    ]);
-    expect(worldAt(tl, T0 + 25_000)[0].activity).toBeUndefined();
-  });
-
-  // The linger, which is what makes dragging the scrubber to an instant show the same thing as
-  // playing through it. AgentLayer holds a sprite at its prop for RETURN_MS (4000) after an
-  // activity stops; live it does that from what it saw on earlier frames, and a cold jump has no
-  // earlier frames. Deriving it here keeps the answer a pure function of the timeline and cursor.
-  it('keeps the stopped activity while the linger is unexpired', () => {
-    const tl = line([ghost('a', T0, T0 + 600_000)], [
-      { agentId: 'a', at: T0 + 10_000, kind: 'terminal' },
-      { agentId: 'a', at: T0 + 20_000, kind: null },
-    ]);
-    // 3999ms after the stop: still standing at the terminal.
-    const [a] = worldAt(tl, T0 + 23_999);
-    expect(a.activity).toEqual({ kind: 'terminal', since: T0 + 10_000 });
-  });
-
-  it('drops the activity the moment the linger expires', () => {
-    const tl = line([ghost('a', T0, T0 + 600_000)], [
-      { agentId: 'a', at: T0 + 10_000, kind: 'terminal' },
-      { agentId: 'a', at: T0 + 20_000, kind: null },
-    ]);
-    // Exactly RETURN_MS after the stop, so the window is over and the agent is back at its seat.
-    expect(worldAt(tl, T0 + 24_000)[0].activity).toBeUndefined();
-  });
-
-  it('measures the linger from the first stop in a run, not the last', () => {
-    // A second null saying it is still stopped must not buy another four seconds at the prop.
-    const tl = line([ghost('a', T0, T0 + 600_000)], [
-      { agentId: 'a', at: T0 + 10_000, kind: 'terminal' },
-      { agentId: 'a', at: T0 + 20_000, kind: null },
-      { agentId: 'a', at: T0 + 22_000, kind: null },
-    ]);
-    expect(worldAt(tl, T0 + 24_500)[0].activity).toBeUndefined();
-  });
-
-  it('a new activity waits its settle window out at the prop the agent is standing at, then takes over', () => {
-    // The third placement rule, mirroring AgentLayer's own. The newcomer has to wait SETTLE_MS
-    // somewhere before it is worth a walk, and the seat is the one wrong place: the agent is not in
-    // it, so serving the window there is a walk home followed straight by a walk back out.
-    const tl = line([ghost('a', T0, T0 + 600_000)], [
-      { agentId: 'a', at: T0 + 10_000, kind: 'terminal' },
-      { agentId: 'a', at: T0 + 20_000, kind: null },
-      { agentId: 'a', at: T0 + 21_000, kind: 'search' },
-    ]);
-    // 1000ms into search's settle window: still standing at the terminal, not walking home.
-    expect(worldAt(tl, T0 + 22_000)[0].activity).toEqual({ kind: 'terminal', since: T0 + 10_000 });
-    // Settled: search has held long enough to be worth the walk.
-    expect(worldAt(tl, T0 + 23_000)[0].activity).toEqual({ kind: 'search', since: T0 + 21_000 });
-  });
-
-  it('a newcomer that never settles does not pin the agent to the old prop forever', () => {
-    // The displaced entry keeps its OWN expiry, measured from when it stopped rather than from now.
-    const tl = line([ghost('a', T0, T0 + 600_000)], [
-      { agentId: 'a', at: T0 + 10_000, kind: 'terminal' },
-      { agentId: 'a', at: T0 + 20_000, kind: null },
-      { agentId: 'a', at: T0 + 23_900, kind: 'search' },
-    ]);
-    // The terminal's linger runs out at T0 + 24_000 whatever search does, so from there the answer
-    // is search on its own stamp rather than the terminal held over indefinitely.
-    expect(worldAt(tl, T0 + 24_100)[0].activity).toEqual({ kind: 'search', since: T0 + 23_900 });
-  });
-
-  it('a stop is forgotten once a new activity starts, however long that activity then runs', () => {
-    // Checked well past RETURN_MS after the OLD stop, but the agent started something new in the
-    // meantime and never stopped again, so it is still at that new prop. Without clearing the stop
-    // on resumption, the expired old stop would send an actively working agent home.
-    const tl = line([ghost('a', T0, T0 + 600_000)], [
-      { agentId: 'a', at: T0 + 10_000, kind: 'terminal' },
-      { agentId: 'a', at: T0 + 20_000, kind: null },
-      { agentId: 'a', at: T0 + 21_000, kind: 'search' },
-    ]);
-    expect(worldAt(tl, T0 + 25_000)[0].activity).toEqual({ kind: 'search', since: T0 + 21_000 });
-  });
-
-  it('a resumption of the same target inside the linger keeps the original since', () => {
-    // The agent never left the terminal: it ran a command, thought for a moment, ran another. Its
-    // settle window was already served on arrival, so the resumption must not restart it and send
-    // the agent home for two seconds. This is the shape plan 1 measured as roughly half of all
-    // recorded changes, so getting it wrong would make most of a replay flicker.
-    const tl = line([ghost('a', T0, T0 + 600_000)], [
-      { agentId: 'a', at: T0 + 10_000, kind: 'terminal' },
-      { agentId: 'a', at: T0 + 20_000, kind: null },
-      { agentId: 'a', at: T0 + 21_000, kind: 'terminal' },
-    ]);
-    expect(worldAt(tl, T0 + 21_500)[0].activity).toEqual({ kind: 'terminal', since: T0 + 10_000 });
-  });
-
-  it('a resumption AFTER the linger expired earns a fresh since', () => {
-    // It went home in between, so this is a new visit and it pays for its own walk.
-    const tl = line([ghost('a', T0, T0 + 600_000)], [
-      { agentId: 'a', at: T0 + 10_000, kind: 'terminal' },
-      { agentId: 'a', at: T0 + 20_000, kind: null },
-      { agentId: 'a', at: T0 + 30_000, kind: 'terminal' },
-    ]);
-    expect(worldAt(tl, T0 + 30_500)[0].activity).toEqual({ kind: 'terminal', since: T0 + 30_000 });
-  });
-
-  it('a different note in the library is a different target, not a resumption', () => {
-    const tl = line([ghost('a', T0, T0 + 600_000)], [
-      { agentId: 'a', at: T0 + 10_000, kind: 'library', noteId: 'v/one' },
-      { agentId: 'a', at: T0 + 20_000, kind: null },
-      { agentId: 'a', at: T0 + 21_000, kind: 'library', noteId: 'v/two' },
-    ]);
-    // Read once the second note has settled, so this asserts what it is actually about: the second
-    // note carries its OWN stamp. A resumption would have handed it the first note's, and it would
-    // have been treated as one unbroken visit to a shelf the agent had in fact left.
-    expect(worldAt(tl, T0 + 23_000)[0].activity).toEqual({ kind: 'library', noteId: 'v/two', since: T0 + 21_000 });
-  });
-
-  it('answers the same at an instant whether or not earlier instants were asked for first', () => {
-    // The property the whole linger derivation exists to hold: scrubbing straight to an instant
-    // and playing up to it must agree. Nothing here is stateful, so this is a regression guard
-    // against a future version that reintroduces a cache.
-    const tl = line([ghost('a', T0, T0 + 600_000)], [
-      { agentId: 'a', at: T0 + 10_000, kind: 'terminal' },
-      { agentId: 'a', at: T0 + 20_000, kind: null },
-    ]);
-    const cold = worldAt(tl, T0 + 22_000);
-    for (const t of [T0 + 11_000, T0 + 15_000, T0 + 20_500]) worldAt(tl, t);
-    expect(worldAt(tl, T0 + 22_000)).toEqual(cold);
-  });
-
-  it('carries a note id for a library visit', () => {
-    const tl = line([ghost('a', T0, T0 + 600_000)], [
-      { agentId: 'a', at: T0 + 10_000, kind: 'library', noteId: 'v/one' },
-    ]);
-    expect(worldAt(tl, T0 + 20_000)[0].activity).toEqual({ kind: 'library', noteId: 'v/one', since: T0 + 10_000 });
-  });
-
-  it("never lets one agent's change reach another", () => {
-    const tl = line([ghost('a', T0, T0 + 600_000), ghost('b', T0, T0 + 600_000)], [
-      { agentId: 'a', at: T0 + 10_000, kind: 'terminal' },
-    ]);
+  it('never lets one agent\'s change reach another', () => {
+    const tl = line([ghost('a', T0, T0 + 600_000), ghost('b', T0, T0 + 600_000)], [change({ at: T0 + 10_000, lastAt: T0 + 30_000 })]);
     const out = worldAt(tl, T0 + 20_000);
     expect(out.find((x) => x.id === 'a')?.activity?.kind).toBe('terminal');
     expect(out.find((x) => x.id === 'b')?.activity).toBeUndefined();
   });
 
   it('does not mutate the timeline it was given', () => {
-    // It is called on every frame, so a version that wrote activity onto the timeline's own agents
-    // would leak the last frame's state into every later answer.
+    // It runs on every frame, so a version that wrote onto the timeline's own agents would leak the
+    // last frame's state into every later answer.
     const agents = [ghost('a', T0, T0 + 600_000)];
-    const tl = line(agents, [{ agentId: 'a', at: T0 + 10_000, kind: 'terminal' }]);
-    worldAt(tl, T0 + 20_000);
+    worldAt(line(agents, [change({ at: T0 + 10_000 })]), T0 + 20_000);
     expect(agents[0].activity).toBeUndefined();
+  });
+});
+
+describe('worldAt: what the agent is standing at', () => {
+  it('carries the activity in force, stamped with its own start', () => {
+    // `since` is the change's own time in REPLAY time, because AgentLayer decides whether to walk by
+    // comparing it against the `now` it is handed, which is the replay cursor.
+    expect(actAt([change({ at: T0 + 10_000, lastAt: T0 + 30_000 })], T0 + 20_000))
+      .toEqual({ kind: 'terminal', since: T0 + 10_000 });
+  });
+
+  it('takes the LAST change at or before the instant', () => {
+    const cs = [change({ at: T0 + 10_000, lastAt: T0 + 19_000 }), change({ at: T0 + 20_000, kind: 'search', lastAt: T0 + 40_000 })];
+    expect(actAt(cs, T0 + 25_000)?.kind).toBe('search');
+    expect(actAt(cs, T0 + 15_000)?.kind).toBe('terminal');
+  });
+
+  it('includes a change landing exactly on the instant', () => {
+    expect(actAt([change({ at: T0 + 10_000 })], T0 + 10_000)?.kind).toBe('terminal');
+  });
+
+  it('carries a note id for a library visit', () => {
+    expect(actAt([change({ at: T0 + 10_000, kind: 'library', noteId: 'v/one', lastAt: T0 + 20_000 })], T0 + 15_000))
+      .toEqual({ kind: 'library', noteId: 'v/one', since: T0 + 10_000 });
+  });
+});
+
+// Rule 1. An activity holds the agent for RETURN_MS after the LAST SIGHTING of it, which is lastAt.
+// The null change that follows says the agent went on to do something else; it is a different
+// moment and deliberately not what the linger is measured from.
+describe('worldAt: rule 1, the linger runs from the last sighting', () => {
+  const ran = [change({ at: T0 + 10_000, lastAt: T0 + 20_000 }), change({ at: T0 + 25_000, kind: null })];
+
+  it('keeps the activity while the linger is unexpired', () => {
+    expect(actAt(ran, T0 + 20_000 + RETURN_MS - 1)).toEqual({ kind: 'terminal', since: T0 + 10_000 });
+  });
+
+  it('drops it the moment the linger expires', () => {
+    expect(actAt(ran, T0 + 20_000 + RETURN_MS)).toBeUndefined();
+  });
+
+  it('measures from the sighting and not from the null that followed it', () => {
+    // The null lands 5s after the last sighting. Measured from the null the agent would still be at
+    // the prop here; measured from the sighting, which is what the live world does, it is not.
+    expect(actAt(ran, T0 + 25_000 + RETURN_MS - 1)).toBeUndefined();
+  });
+
+  it('holds the agent while the activity is still being reported, however long that is', () => {
+    // A long build: one change, evidence for ten minutes. Nothing about a linger applies yet.
+    expect(actAt([change({ at: T0 + 1_000, lastAt: T0 + 601_000 })], T0 + 300_000))
+      .toEqual({ kind: 'terminal', since: T0 + 1_000 });
+  });
+});
+
+// Rule 2. The same target seen again inside the linger is one visit reported in pieces.
+describe('worldAt: rule 2, a resumption keeps its original stamp', () => {
+  it('keeps the first stamp when the same target comes back inside the linger', () => {
+    const cs = [change({ at: T0 + 10_000, lastAt: T0 + 20_000 }), change({ at: T0 + 21_000, lastAt: T0 + 30_000 })];
+    // Probed AFTER the resumption would have settled had it been treated as a newcomer. Inside that
+    // window rule 2 and rule 3 give the same answer (both hold the old stamp), so an assertion there
+    // cannot tell them apart, and deleting rule 2 altogether still passed. Out here they differ: a
+    // resumption keeps the first stamp, a newcomer would have taken over with its own.
+    expect(actAt(cs, T0 + 25_000)).toEqual({ kind: 'terminal', since: T0 + 10_000 });
+    // And inside it too, which is the case the settle window is actually about.
+    expect(actAt(cs, T0 + 22_000)).toEqual({ kind: 'terminal', since: T0 + 10_000 });
+  });
+
+  it('keeps serving one visit from the first stamp however many pieces it arrives in', () => {
+    // The shape plan 1 measured as roughly half of all real changes: an assistant thinking between
+    // tool calls. Each piece resumes the last inside its linger, so the settle window is served once
+    // for the whole visit rather than once per report.
+    const cs = [
+      change({ at: T0 + 10_000, lastAt: T0 + 12_000 }),
+      change({ at: T0 + 13_000, lastAt: T0 + 15_000 }),
+      change({ at: T0 + 16_000, lastAt: T0 + 40_000 }),
+    ];
+    expect(actAt(cs, T0 + 30_000)).toEqual({ kind: 'terminal', since: T0 + 10_000 });
+  });
+
+  it('earns a fresh stamp when it comes back after the linger expired', () => {
+    const cs = [change({ at: T0 + 10_000, lastAt: T0 + 20_000 }), change({ at: T0 + 20_000 + RETURN_MS, lastAt: T0 + 40_000 })];
+    expect(actAt(cs, T0 + 20_000 + RETURN_MS + 100)?.since).toBe(T0 + 20_000 + RETURN_MS);
+  });
+
+  it('treats a different note in the library as a different target', () => {
+    const cs = [
+      change({ at: T0 + 10_000, kind: 'library', noteId: 'v/one', lastAt: T0 + 20_000 }),
+      change({ at: T0 + 21_000, kind: 'library', noteId: 'v/two', lastAt: T0 + 40_000 }),
+    ];
+    expect(actAt(cs, T0 + 21_000 + SETTLE_MS)).toEqual({ kind: 'library', noteId: 'v/two', since: T0 + 21_000 });
+  });
+});
+
+// Rule 3, and the two shapes that used to make replay disagree with the live world. Both are about
+// a DIFFERENT target arriving while the previous one's linger still holds.
+describe('worldAt: rule 3, a newcomer waits its settle window out at the prop', () => {
+  it('stays at the old prop until the newcomer settles, then moves', () => {
+    const cs = [change({ at: T0 + 10_000, lastAt: T0 + 20_000 }), change({ at: T0 + 21_000, kind: 'search', lastAt: T0 + 60_000 })];
+    expect(actAt(cs, T0 + 21_000 + SETTLE_MS - 1)).toEqual({ kind: 'terminal', since: T0 + 10_000 });
+    expect(actAt(cs, T0 + 21_000 + SETTLE_MS)).toEqual({ kind: 'search', since: T0 + 21_000 });
+  });
+
+  // SHAPE ONE. A direct kind to kind change with no null between them, which the fold emits
+  // whenever a tool_use follows a tool_result with nothing in between. There is no stop to measure
+  // from, so before lastAt was on the wire this file returned the newcomer unsettled and the agent
+  // walked home and straight back.
+  it('applies with no null change between the two activities at all', () => {
+    const cs = [change({ at: T0 + 10_000, lastAt: T0 + 20_000 }), change({ at: T0 + 20_500, kind: 'search', lastAt: T0 + 60_000 })];
+    expect(actAt(cs, T0 + 21_000)).toEqual({ kind: 'terminal', since: T0 + 10_000 });
+  });
+
+  // SHAPE TWO. A newcomer that stops before it ever settles. The live world never leaves the old
+  // prop, because its third branch deliberately does not touch the cache, so the agent never
+  // occupied the newcomer at all.
+  it('does not move to a newcomer while the old prop still holds it, even one that stops early', () => {
+    const cs = [
+      change({ at: T0 + 10_000, lastAt: T0 + 20_000 }),
+      change({ at: T0 + 21_000, kind: 'search', lastAt: T0 + 21_000 + SETTLE_MS - 1 }),
+    ];
+    expect(actAt(cs, T0 + 22_000)).toEqual({ kind: 'terminal', since: T0 + 10_000 });
+  });
+
+  // SHAPE TWO. A newcomer that stops before it settles AND is followed by the agent going quiet.
+  // The live world never leaves the old prop here: its third branch deliberately does not touch the
+  // cache, so the agent never occupied the newcomer, and once the wire is empty the first branch
+  // simply holds the old activity until its own linger runs out.
+  it('goes back to the seat on the OLD activity when a newcomer stopped before settling', () => {
+    const cs = [
+      change({ at: T0 + 10_000, lastAt: T0 + 20_000 }),
+      change({ at: T0 + 21_000, kind: 'search', lastAt: T0 + 21_000 + SETTLE_MS - 1 }),
+      change({ at: T0 + 22_500, kind: null }),
+    ];
+    expect(actAt(cs, T0 + 22_800)).toEqual({ kind: 'terminal', since: T0 + 10_000 });
+    // Expired on the TERMINAL's linger, not on the search's, because the agent never walked over.
+    expect(actAt(cs, T0 + 20_000 + RETURN_MS)).toBeUndefined();
+  });
+
+  // The other half of the same rule, and the one a single pass gets wrong. The live world re-decides
+  // every frame, so the instant the old linger runs out there is nothing holding the newcomer back
+  // and the agent walks to it, settled or not.
+  it('moves to a waiting newcomer the moment the old linger runs out', () => {
+    const cs = [
+      change({ at: T0 + 10_000, lastAt: T0 + 20_000 }),
+      change({ at: T0 + 21_000, kind: 'search', lastAt: T0 + 60_000 }),
+    ];
+    // Old linger expires at 24_000; the newcomer would not have settled until 23_000, so here the
+    // settle is what releases it.
+    expect(actAt(cs, T0 + 23_000)?.kind).toBe('search');
+  });
+
+  it('does not hold the old prop once its own linger has run out', () => {
+    // The displaced entry keeps its own expiry, so a newcomer that never settles cannot pin the
+    // agent there forever.
+    const cs = [
+      change({ at: T0 + 10_000, lastAt: T0 + 20_000 }),
+      change({ at: T0 + 20_000 + RETURN_MS - 1, kind: 'search', lastAt: T0 + 60_000 }),
+    ];
+    expect(actAt(cs, T0 + 20_000 + RETURN_MS + 500)?.kind).toBe('search');
+  });
+
+  it('moves straight to a newcomer that arrives after the old linger expired', () => {
+    // No linger to wait inside, so it is a genuinely new visit and earns its walk immediately.
+    const cs = [
+      change({ at: T0 + 10_000, lastAt: T0 + 20_000 }),
+      change({ at: T0 + 20_000 + RETURN_MS, kind: 'search', lastAt: T0 + 60_000 }),
+    ];
+    expect(actAt(cs, T0 + 20_000 + RETURN_MS + 1)).toEqual({ kind: 'search', since: T0 + 20_000 + RETURN_MS });
+  });
+});
+
+describe('worldAt: stateless', () => {
+  it('answers the same at an instant whether or not earlier instants were asked for first', () => {
+    // Scrubbing straight to an instant and playing up to it must agree. This is a regression guard
+    // against a future version that reintroduces a frame cache.
+    const cs = [change({ at: T0 + 10_000, lastAt: T0 + 20_000 }), change({ at: T0 + 21_000, kind: 'search', lastAt: T0 + 60_000 })];
+    const cold = worldAt(one(cs), T0 + 22_000);
+    for (const t of [T0 + 11_000, T0 + 15_000, T0 + 20_500]) worldAt(one(cs), t);
+    expect(worldAt(one(cs), T0 + 22_000)).toEqual(cold);
   });
 });
