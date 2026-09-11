@@ -204,6 +204,10 @@ test('travelling to an agent is refused while replay is open, and works again af
 
   const before = await position(page);
   await page.evaluate(() => (window as any).__app.goToAgent('sess1'));
+  // Refused OUT LOUD. Every entry point into travel is a deliberate act, so silence reads as the
+  // app being broken rather than as a decision, and the reason is not guessable: the agent asked
+  // for may be on screen right now as a ghost.
+  await expect(page.locator('.toast')).toContainText('leave replay');
   // Given a moment to be wrong in: travelTo starts a walk that would take several frames to become
   // visible, so asserting immediately would pass against a trip that had merely not started yet.
   await page.waitForTimeout(500);
@@ -228,6 +232,25 @@ test('travelling to an agent is refused while replay is open, and works again af
 // Every unit test still passed, because dispatching a MouseEvent at an element skips hit testing
 // entirely, and the markup looked right in every one of them. Only a browser can tell the
 // difference, which is exactly what Playwright is here for.
+// Escape means "dismiss what I am looking at". The history panel has its own Escape handler on the
+// document, so this is the press that used to close the panel and throw the replay away with it.
+test('escape leaves replay, but not while a panel in front is taking it', async ({ page }) => {
+  await ready(page);
+  await replayToday(page);
+  await expect(page.locator('.replay-scrub')).toBeVisible();
+
+  // A panel in front: Escape is its, and the replay survives.
+  await page.locator('[data-history]').click();
+  await expect(page.locator('.history-panel')).toHaveCount(1);
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.history-panel')).toHaveCount(0);
+  await expect(page.locator('.replay-bar')).toHaveCount(1);
+
+  // Nothing in front now, so the next press reaches the bar.
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.replay-bar')).toHaveCount(0);
+});
+
 test('a day bar drawn at zero height is still a way into replay', async ({ page }) => {
   await ready(page);
   await page.locator('[data-history]').click();

@@ -14,6 +14,7 @@ import { HistoryPanel } from './ui/history.js';
 import { ReplayBar } from './ui/replayBar.js';
 import { dayWindow } from './ui/core/historyData.js';
 import { alwaysExclusive, exclusiveOpen, type ClosablePanel } from './ui/exclusivePanels.js';
+import { showToast } from './ui/toast.js';
 import { rankAgents } from './ui/core/rank.js';
 import { nextNeedy } from './ui/core/nextNeedy.js';
 import { startPresence, reportPresenceOnConnect } from './ui/presence.js';
@@ -81,6 +82,11 @@ export function boot() {
   // exclusiveOpen is for: replay takes the world over, and the panel you clicked the day in was
   // sitting in front of the world you just asked to watch.
   const replayBar = new ReplayBar(ui, store);
+  // Escape dismisses the thing in front. All three of these sit over the world with their own
+  // Escape handlers on the document, so without this one press would close the panel and throw the
+  // replay away with it, which costs a fresh request and a re-read of the day's transcripts to get
+  // back. With nothing in front, Escape leaves replay.
+  replayBar.escapeBlocked = () => roster.open || history.open || agentPanel.open;
   const openReplay = alwaysExclusive([roster, history, agentPanel], (start: number) => {
     // A day bar knows a day; the request needs an interval. dayWindow turns the one into the other
     // with setDate rather than by adding 24 hours, so the day a clock changes is still asked for
@@ -117,7 +123,14 @@ export function boot() {
     // open that live agent's panel on arrival. AgentLayer.nearest() already returns null during
     // replay, which kills the highlight and E; these three entry points are the ones that carry an
     // id of their own and never go through it.
-    if (store.replay) return;
+    if (store.replay) {
+      // Said out loud rather than dropped on the floor. Every one of these entry points is a
+      // deliberate act (a roster row, the N key, clicking a desktop notification), so silence reads
+      // as the app being broken rather than as a decision, and the reason is not guessable: the
+      // agent you asked for may well be on screen right now as a ghost.
+      showToast('not while replay is open: leave replay to travel to an agent');
+      return;
+    }
     roster.close();
     history.close();
     scene.travelTo(agentId, onArrive);

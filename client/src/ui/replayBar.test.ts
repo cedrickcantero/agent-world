@@ -342,3 +342,73 @@ describe('ReplayBar guards that only a write-watcher can see', () => {
     expect(store.replay!.cursor - before).toBe(100 * 60);
   });
 });
+
+describe('ReplayBar: escape', () => {
+  const esc = () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+
+  it('leaves replay when nothing is in front of it', () => {
+    const { store, bar } = playing();
+    expect(bar.open).toBe(true);
+    esc();
+    expect(bar.open).toBe(false);
+    expect(store.replay).toBeNull();
+  });
+
+  // The case that makes this worth guarding. Escape means "dismiss what I am looking at", and the
+  // roster, the history panel and the agent panel all have their own Escape handlers on the
+  // document. One press closing the panel AND the replay underneath it throws away a fresh request
+  // and a re-read of the day's transcripts.
+  it('leaves the replay alone when a panel in front is taking the escape', () => {
+    const { store, bar } = playing();
+    bar.escapeBlocked = () => true;
+    esc();
+    expect(bar.open).toBe(true);
+    expect(store.replay).not.toBeNull();
+
+    // And once that panel has gone, the next press reaches the bar.
+    bar.escapeBlocked = () => false;
+    esc();
+    expect(bar.open).toBe(false);
+  });
+
+  it('ignores escape while a text field has focus', () => {
+    const { root, bar } = playing();
+    const input = document.createElement('input');
+    root.appendChild(input);
+    input.focus();
+    esc();
+    expect(bar.open).toBe(true);
+    input.remove();
+  });
+
+  it('takes its keydown listener off the document when it closes', () => {
+    // Asserted by counting listeners rather than by pressing Escape, because pressing it proves
+    // nothing: onKeydown returns immediately once the bar's element is gone, so a leaked listener
+    // behaves exactly like a removed one. The failure is accumulation. Open and close a replay
+    // twenty times over a session and the document carries twenty dead handlers, each one waking on
+    // every keystroke anywhere in the app.
+    const added: unknown[] = [];
+    const removed: unknown[] = [];
+    const realAdd = document.addEventListener.bind(document);
+    const realRemove = document.removeEventListener.bind(document);
+    document.addEventListener = ((t: string, h: unknown, o?: unknown) => {
+      if (t === 'keydown') added.push(h);
+      return realAdd(t as never, h as never, o as never);
+    }) as typeof document.addEventListener;
+    document.removeEventListener = ((t: string, h: unknown, o?: unknown) => {
+      if (t === 'keydown') removed.push(h);
+      return realRemove(t as never, h as never, o as never);
+    }) as typeof document.removeEventListener;
+    try {
+      const { bar } = playing();
+      bar.close();
+      expect(added).toHaveLength(1);
+      // The very same function object, not merely a matching count: removing a different handler
+      // would leave the real one attached and still satisfy a count.
+      expect(removed).toEqual(added);
+    } finally {
+      document.addEventListener = realAdd as typeof document.addEventListener;
+      document.removeEventListener = realRemove as typeof document.removeEventListener;
+    }
+  });
+});

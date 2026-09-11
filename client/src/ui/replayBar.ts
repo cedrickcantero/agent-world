@@ -1,4 +1,5 @@
 import type { Store } from '../state/store.js';
+import { isTextEntryFocused } from './textEntry.js';
 import { dayKey } from './core/historyData.js';
 
 /**
@@ -68,7 +69,29 @@ export class ReplayBar {
   private lastFrameAt: number | null = null;
   private speed: number = SPEEDS[1];
 
+  /**
+   * Whether something in front of the bar should take Escape instead.
+   *
+   * Escape means "dismiss the thing I am looking at", and the roster, the history panel and the
+   * agent panel all sit over the world with their own Escape handlers. They listen on the document
+   * independently, so without this a single press would close the panel AND throw away the replay
+   * underneath it, which is a slow thing to get back: it is a fresh request and a re-read of the
+   * day's transcripts. Wired in main.ts, where those panels are; defaults to nothing in front.
+   */
+  escapeBlocked: () => boolean = () => false;
+
   constructor(private root: HTMLElement, private store: Store, private frames: Frames = browserFrames) {}
+
+  // On the document rather than on the bar, because the bar never holds focus: the world does, and
+  // WorldScene.update deliberately suppresses every world key including Escape while a text field
+  // has focus. Same shape as the roster's and the history panel's own handlers.
+  private onKeydown = (ev: KeyboardEvent) => {
+    if (ev.key !== 'Escape' || !this.el) return;
+    // Typing, so Escape belongs to whatever is being typed into.
+    if (isTextEntryFocused()) return;
+    if (this.escapeBlocked()) return;
+    this.close();
+  };
 
   get open(): boolean { return this.el !== null; }
 
@@ -90,6 +113,7 @@ export class ReplayBar {
 
   close(): void {
     if (!this.el) return;
+    document.removeEventListener('keydown', this.onKeydown);
     for (const off of this.offs) off();
     this.offs = [];
     this.cancelFrame();
@@ -115,6 +139,7 @@ export class ReplayBar {
    * the drag. The history panel's filter input is the same lesson from the same mistake.
    */
   private build(): void {
+    document.addEventListener('keydown', this.onKeydown);
     this.el = document.createElement('div');
     this.el.className = 'replay-bar';
 

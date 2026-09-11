@@ -1,3 +1,4 @@
+import { showToast } from './toast.js';
 import type { Store, StoreEvent, Sender } from '../state/store.js';
 import { renderAgentPanel } from './agentPanel.js';
 import { renderNotePanel } from './notePanel.js';
@@ -185,13 +186,6 @@ export class Panel {
 
   close() { this.open(null); }
 
-  private toast(message: string) {
-    const t = document.createElement('div');
-    t.className = 'toast';
-    t.textContent = message;
-    document.getElementById('ui')?.appendChild(t);
-    setTimeout(() => t.remove(), 4000);
-  }
 
   private cacheBody(id: string, html: string) {
     this.bodies.delete(id); // reinsert at the end so the Map's iteration order tracks recency
@@ -214,14 +208,14 @@ export class Panel {
       // Named, not identified: a session UUID and an errno tell the person who typed the message
       // nothing about which agent did not get it, or why.
       const name = this.store.agent(e.agentId)?.name ?? 'that agent';
-      this.toast(e.reason ? `could not send to ${name}: ${e.reason}` : `could not send to ${name}`);
+      showToast(e.reason ? `could not send to ${name}: ${e.reason}` : `could not send to ${name}`);
       return;
     }
     // A generic error can be the answer to a send too (the control-token gate answers before the
     // send handler is ever reached), and a dropped connection means no result is coming. Either
     // way the box stops waiting, and keeps what the user typed.
     if (e.type === 'error' || (e.type === 'connection' && !e.connected)) this.pendingSend = null;
-    if (e.type === 'error') { this.toast(e.message); return; }
+    if (e.type === 'error') { showToast(e.message); return; }
     // Permission state is mutated regardless of which panel is open (or none), so it is correct
     // by the time an agent's prompts are next rendered - not just while that agent's panel
     // happens to be the visible one.
