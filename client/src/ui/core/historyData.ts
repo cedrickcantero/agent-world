@@ -1,7 +1,11 @@
 import type { SessionSummary } from '@agent-world/shared';
 import { agoLabel } from '../roster.js';
 
-export interface DayCount { label: string; count: number }
+/** One bar of the day chart. `start` is the LOCAL midnight the bar covers, carried alongside the
+ *  MM-DD label rather than being parsed back out of it: the label has no year in it at all, so a
+ *  clickable bar that had to recover an instant from what it displays could not do it. Both are
+ *  taken from the same cursor in perDay below, so the two can never describe different days. */
+export interface DayCount { label: string; count: number; start: number }
 export interface ProjectCount { project: string; count: number }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -11,7 +15,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
  *  "today" is wrong for a window as wide as their offset. At UTC+8 that is every session before
  *  8am local. One copy, shared by the chart's buckets and by a row's own date, because two
  *  formatters for the same idea is how one of them ends up saying something different. */
-const dayKey = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+export const dayKey = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
 /**
  * What a past session is called. The transcript's own title when it has one, and otherwise the same
@@ -83,7 +87,9 @@ export function perDay(sessions: readonly SessionSummary[], now: number, days = 
   cursor.setDate(cursor.getDate() - (days - 1));
   for (let i = 0; i < days; i++) {
     const k = dayKey(cursor);
-    out.push({ label: k.slice(5), count: counts.get(k) ?? 0 });
+    // label and start both taken from THIS cursor, on the same line of the same iteration: a bar
+    // that says 03-09 and replays 03-08 is the failure this shape rules out.
+    out.push({ label: k.slice(5), count: counts.get(k) ?? 0, start: cursor.getTime() });
     cursor.setDate(cursor.getDate() + 1);
   }
   return out;
@@ -102,4 +108,31 @@ export function perProject(sessions: readonly SessionSummary[], limit = 10): Pro
     .map(([project, count]) => ({ project, count }))
     .sort((a, b) => b.count - a.count || a.project.localeCompare(b.project))
     .slice(0, limit);
+}
+
+/**
+ * The window one day bar covers: its own local midnight, up to the next local midnight.
+ *
+ * Built with setDate on a Date rather than by adding 86_400_000, for exactly the reason perDay
+ * steps its cursor that way. On the day a clock springs forward the local day is 23 hours long and
+ * on the day it falls back it is 25, so the fixed-millisecond form asks for a window that starts at
+ * midnight and ends at 01:00 the next morning (or at 23:00 the same evening): the first replays an
+ * hour of the following day, the second silently drops the last hour of the day you clicked.
+ *
+ * `to` is the NEXT midnight rather than a millisecond before it, so the window is a half open
+ * interval and two consecutive days meet exactly. The spec caps a replay request at 24 hours and a
+ * day bar is the only entry point, so this is also the widest window the client ever asks for.
+ *
+ * And then clamped back to 24 hours, which is not a contradiction of the paragraph above but the
+ * other half of it. Calendar arithmetic is what makes the SPRING day whole, and it is also what
+ * makes the AUTUMN day 25 hours long, which the server refuses outright: it caps a request at 24
+ * hours and answers an oversized one with a plain error that leaves the replay bar reading "still
+ * loading" forever, since nothing on the client turns that error back into a state. So the autumn
+ * day loses its final hour, which the cap already implied, and every day is a window the server
+ * will actually answer. Once a year, and only the last hour of that one day.
+ */
+export function dayWindow(start: number): { from: number; to: number } {
+  const end = new Date(start);
+  end.setDate(end.getDate() + 1);
+  return { from: start, to: Math.min(end.getTime(), start + DAY_MS) };
 }

@@ -44,6 +44,11 @@ export class WorldScene extends Phaser.Scene {
   // Injected rather than imported, so the game layer keeps knowing nothing about browser storage
   // or the top bar. Defaults to motion on for a scene nobody wires, which is every unit test.
   motionEnabled: () => boolean = () => true;
+  // Same precedent as motionEnabled just above: injected from main.ts (Task 4's wiring) rather than
+  // importing Store into the scene. Returns the replay cursor while replay is open, null otherwise,
+  // so update() below knows which clock to hand AgentLayer. Defaults to "no replay" for every scene
+  // nobody wires, which keeps live behaviour exactly as it was before this existed.
+  replayNow: () => number | null = () => null;
   // True while the camera has been sent somewhere by a minimap click and is no longer following
   // the avatar. Tracked rather than read back off the camera because Phaser exposes no "is
   // following" flag, and calling startFollow again on an already-following camera restarts its lerp
@@ -264,8 +269,14 @@ export class WorldScene extends Phaser.Scene {
     this.walker.update();
     this.minimap.update(this.avatarRef.position);
     // Date.now() rather than Phaser's own `time`, because Activity.since is a wall clock stamp
-    // from the server and the two have to be comparable.
-    this.agentLayer?.update(Date.now(), this.motionEnabled());
+    // from the server and the two have to be comparable -- EXCEPT while replay is open, where
+    // worldAt() stamps `since` in REPLAY time (see replay.ts), and the comparable clock is the
+    // replay cursor, not the wall clock. Handing update() Date.now() during replay would make
+    // `now - since` a span of years: every ghost's activity would read as long settled and the
+    // RETURN_MS linger would never expire, so nothing would ever walk anywhere and the office would
+    // sit frozen. replayNow() is null outside replay (see its own comment above), which is exactly
+    // when Date.now() is still the right answer.
+    this.agentLayer?.update(this.replayNow() ?? Date.now(), this.motionEnabled());
 
     const { x, y } = this.avatarRef.position;
     // agentLayer.nearest() is called eagerly, but libraryLayer.nearest() (a scan of every shelf -

@@ -4,7 +4,7 @@ import { Store } from '../state/store.js';
 import { RosterPanel } from './roster.js';
 import { HistoryPanel } from './history.js';
 import { Panel } from './panel.js';
-import { exclusiveOpen, type ClosablePanel } from './exclusivePanels.js';
+import { alwaysExclusive, exclusiveOpen, type ClosablePanel } from './exclusivePanels.js';
 
 const made: HTMLElement[] = [];
 afterEach(() => { for (const el of made) el.remove(); made.length = 0; });
@@ -17,7 +17,7 @@ function harness() {
   made.push(root);
   const store = new Store();
   const roster = new RosterPanel(root, store, vi.fn());
-  const history = new HistoryPanel(root, store, vi.fn());
+  const history = new HistoryPanel(root, store, vi.fn(), vi.fn());
   // The agent panel joins the group as well, and the wiring here mirrors main.ts's line for line:
   // Panel's own `open` is the method that opens a target, so ClosablePanel's readonly boolean is
   // adapted onto `isOpen`, and the reverse direction goes through Panel.overlays rather than a
@@ -125,5 +125,31 @@ describe('the agent panel in the exclusive group', () => {
     history.toggle();
     panel.close();
     expect(history.open).toBe(true);
+  });
+});
+
+describe('alwaysExclusive', () => {
+  // exclusiveOpen's guard skips the closing when the panel is already open, which is right for a
+  // toggle and wrong for replay: clicking a day bar always opens that day, and clicking a second
+  // one while the bar is already up is an ordinary thing to do. Under the toggling guard that
+  // second click closed nothing, so the history panel the day was clicked in stayed sitting over
+  // the world it had just been asked to show.
+  it('closes the others every time, not only on the first call', () => {
+    const { history, openHistory } = harness();
+    const opened: number[] = [];
+    const openReplay = alwaysExclusive([history], (day: number) => { opened.push(day); });
+
+    openHistory();
+    expect(history.open).toBe(true);
+    openReplay(1);
+    expect(history.open).toBe(false);
+
+    // The replay bar is up now. Reopen the panel and pick a second day: this is the exact sequence
+    // that used to leave it covering the world.
+    openHistory();
+    expect(history.open).toBe(true);
+    openReplay(2);
+    expect(history.open).toBe(false);
+    expect(opened).toEqual([1, 2]);
   });
 });

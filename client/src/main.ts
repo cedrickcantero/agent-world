@@ -11,7 +11,9 @@ import { PermissionStore } from './ui/core/permissions.js';
 import { followLaunch } from './state/followLaunch.js';
 import { RosterPanel } from './ui/roster.js';
 import { HistoryPanel } from './ui/history.js';
-import { exclusiveOpen, type ClosablePanel } from './ui/exclusivePanels.js';
+import { ReplayBar } from './ui/replayBar.js';
+import { dayWindow } from './ui/core/historyData.js';
+import { alwaysExclusive, exclusiveOpen, type ClosablePanel } from './ui/exclusivePanels.js';
 import { rankAgents } from './ui/core/rank.js';
 import { nextNeedy } from './ui/core/nextNeedy.js';
 import { startPresence, reportPresenceOnConnect } from './ui/presence.js';
@@ -51,7 +53,9 @@ export function boot() {
   // (refilled by the request it makes on every open) and its events tab reads store.events, and it
   // has to re-render on a change to either. net.send attaches the control token to session:open
   // itself, since that type is in CONTROL_MESSAGE_TYPES, so there is nothing to sign here.
-  const history = new HistoryPanel(ui, store, (sessionId, cwd) => net?.send({ type: 'session:open', sessionId, cwd }));
+  // The replay day callback is wrapped in an arrow for the same reason the roster's row click is:
+  // openReplay is declared below, once the panels it has to close exist.
+  const history = new HistoryPanel(ui, store, (sessionId, cwd) => net?.send({ type: 'session:open', sessionId, cwd }), (start) => openReplay(start));
 
   // All three panels render over the same corner (see .roster-panel, .history-panel and #panel in
   // styles.css), so at most one of them may be up at a time. The roster and the history panel are
@@ -70,6 +74,26 @@ export function boot() {
   const openHistory = exclusiveOpen(history, [roster, agentPanel], () => history.toggle());
   panel.overlays = [roster, history];
 
+  // The bar is the OPENER in that group and never a member of it: it docks along the bottom of the
+  // window rather than in the corner the other three share (see .replay-bar in styles.css), so
+  // opening the roster over an open replay covers nothing, and the bar has to survive that anyway
+  // since it is the only way out of replay. Entering one does close all three, which is what
+  // exclusiveOpen is for: replay takes the world over, and the panel you clicked the day in was
+  // sitting in front of the world you just asked to watch.
+  const replayBar = new ReplayBar(ui, store);
+  const openReplay = alwaysExclusive([roster, history, agentPanel], (start: number) => {
+    // A day bar knows a day; the request needs an interval. dayWindow turns the one into the other
+    // with setDate rather than by adding 24 hours, so the day a clock changes is still asked for
+    // whole. See historyData.ts.
+    const { from, to } = dayWindow(start);
+    replayBar.openDay(from, to);
+  });
+
+  // The replay cursor while replay is open, null otherwise: WorldScene hands whichever this
+  // answers to AgentLayer as `now`, because a ghost's Activity.since is stamped in replay time.
+  // Wired here rather than imported into the scene, the same way motionEnabled is just below.
+  scene.replayNow = () => store.replay?.cursor ?? null;
+
   /**
    * Take me to this agent. Shared by the roster's row click, a browser notification's onclick and
    * the `N` key. travelTo walks the avatar there and opens that agent's panel on arrival, so this
@@ -85,6 +109,15 @@ export function boot() {
    * for its own row click, where getting out of the way is part of acting on the row.
    */
   const goToAgent = (agentId: string, onArrive?: () => void) => {
+    // Refused outright while replay is open, and this is the only gate on it. WorldScene.travelTo
+    // resolves its id through store.agent(), which reads the LIVE agents and is therefore inert for
+    // an id that only exists as a ghost -- but a session that ran yesterday and is STILL RUNNING
+    // right now resolves perfectly well, so a roster row, the N key or a desktop notification would
+    // walk the avatar across the office to today's seat in the middle of watching yesterday, and
+    // open that live agent's panel on arrival. AgentLayer.nearest() already returns null during
+    // replay, which kills the highlight and E; these three entry points are the ones that carry an
+    // id of their own and never go through it.
+    if (store.replay) return;
     roster.close();
     history.close();
     scene.travelTo(agentId, onArrive);

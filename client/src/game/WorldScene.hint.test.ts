@@ -56,6 +56,11 @@ function harness(spriteAt: { x: number; y: number }) {
     cameras: { main: {} },
     keyE: {}, keyEsc: {}, keySpace: {}, keySlash: {}, keyN: {},
     motionEnabled: () => true,
+    // Object.create bypasses WorldScene's own class-field initializer (see WorldScene.ts), so this
+    // harness has to stub it directly, same as motionEnabled just above: replayNow is new as of
+    // Task 3, and every field update() reads has to be present on this bare prototype object or the
+    // call throws instead of falling back to Date.now().
+    replayNow: () => null,
   });
   return { scene, sprite: sprite as unknown as { sprite: { x: number; y: number } }, overlay };
 }

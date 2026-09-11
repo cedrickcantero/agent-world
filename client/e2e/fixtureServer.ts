@@ -1,7 +1,7 @@
 import { WebSocketServer } from 'ws';
 import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
-import { CONTROL_MESSAGE_TYPES, type Activity, type ActivityKind, type ClientMessage, type ServerMessage, type SessionSummary, type WorldState } from '@agent-world/shared';
+import { CONTROL_MESSAGE_TYPES, type Activity, type ActivityKind, type ClientMessage, type ReplayTimeline, type ServerMessage, type SessionSummary, type WorldState } from '@agent-world/shared';
 
 const TILE = 32;
 const FIXTURE_AGENT_ID = 'sess1';
@@ -73,6 +73,43 @@ const HISTORY_SESSIONS: SessionSummary[] = [
   },
 ];
 
+const REPLAY_GHOST_ID = 'ghost1';
+
+/**
+ * A hand written timeline for whatever window was asked for, standing in for the real server's
+ * buildTimeline (a scan of every transcript that overlaps the window).
+ *
+ * Every instant in it is a FRACTION of the requested window rather than a fixed date, for the same
+ * reason HISTORY_SESSIONS is computed off Date.now(): the client asks for the local day it was
+ * clicked on, which moves every midnight, and anything hardcoded here would fall out of the window
+ * and answer with an empty day the moment this fixture aged.
+ *
+ * One ghost, seated where the live fixture agent sits (tile 2,4) and therefore a long way from the
+ * cubicle at tiles 17-22 that holds its project's furniture, so a spec can tell "walked to the
+ * terminal" apart from "jittered in its chair" by distance alone. Two changes: it picks up a
+ * terminal a quarter of the way through the window and puts it down three quarters of the way
+ * through, so the cursor has somewhere to be where the ghost is at its seat AND somewhere it is
+ * not.
+ */
+const replayTimeline = (from: number, to: number): ReplayTimeline => {
+  const span = to - from;
+  return {
+    from,
+    to,
+    agents: [{
+      id: REPLAY_GHOST_ID, kind: 'session', name: 'yesterday-agent', project: 'demo', cwd: '/w/demo',
+      startedAt: from, lastActivityAt: to, status: 'working', tail: [], tasks: [],
+      messageable: false, owned: false, spriteIndex: 1,
+      position: { x: 2 * TILE + TILE / 2, y: 4 * TILE + TILE / 2 },
+    }],
+    changes: [
+      { agentId: REPLAY_GHOST_ID, at: from + Math.round(span * 0.25), kind: 'terminal' },
+      { agentId: REPLAY_GHOST_ID, at: from + Math.round(span * 0.75), kind: null },
+    ],
+    unreadable: 0,
+  };
+};
+
 const http = createServer((req, res) => {
   if (req.method === 'POST' && (req.url ?? '').startsWith('/control-token')) {
     res.writeHead(200, { 'content-type': 'application/json' });
@@ -100,6 +137,15 @@ wss.on('connection', (ws) => {
     // answers straight off the hand written fixture list above rather than a real transcript scan.
     if (m.type === 'history:sessions') {
       ws.send(JSON.stringify({ type: 'history:sessions', sessions: HISTORY_SESSIONS, unreadable: 0 } satisfies ServerMessage));
+      return;
+    }
+    // Mirrors server/src/ws.ts's replay:timeline handler: also a read, so also unsigned, and it
+    // answers for the window it was ASKED for rather than a window of its own. That matters: the
+    // client refuses a timeline whose from/to do not match the request it has outstanding (see
+    // Store.apply), so a fixture that answered with its own window would be silently dropped and
+    // the bar would sit on "reading this day" forever.
+    if (m.type === 'replay:timeline') {
+      ws.send(JSON.stringify({ type: 'replay:timeline', timeline: replayTimeline(m.from, m.to) } satisfies ServerMessage));
       return;
     }
     if (m.type === 'note:get') {

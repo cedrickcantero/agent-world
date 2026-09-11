@@ -1,8 +1,22 @@
-import type { Agent, ClientMessage, Note, PermissionContext, ServerMessage, SessionSummary, TailLine, WorldEvent, WorldState } from '@agent-world/shared';
+import type { Agent, ClientMessage, Note, PermissionContext, ReplayTimeline, ServerMessage, SessionSummary, TailLine, WorldEvent, WorldState } from '@agent-world/shared';
 import { EventStore } from './eventStore.js';
+import { worldAt } from '../game/core/replay.js';
+
+/**
+ * Live view of one requested replay window. `timeline` is null while the request is in flight, so
+ * `agentsForRender` can tell "replaying, still loading" apart from "replaying, nobody home yet"
+ * without a second flag.
+ */
+export interface ReplayState {
+  timeline: ReplayTimeline | null;
+  from: number;
+  to: number;
+  cursor: number;
+  playing: boolean;
+}
 
 export type StoreEvent =
-  | { type: 'snapshot' } | { type: 'map' }
+  | { type: 'snapshot' } | { type: 'map' } | { type: 'replay' }
   | { type: 'agent:upsert'; agent: Agent } | { type: 'agent:remove'; id: string } | { type: 'agent:tail'; id: string; lines: TailLine[] }
   | { type: 'note:upsert'; note: Note } | { type: 'note:remove'; id: string }
   | { type: 'note:body'; id: string; html: string } | { type: 'error'; message: string }
@@ -68,6 +82,10 @@ export class Store {
   // down (or answered by a server that has since restarted) has to be repeated by somebody, and the
   // panel that asked is not watching the connection.
   private sessionsRequested = false;
+  // Null means no replay is open. Live state (state.agents) is never touched by replay; see
+  // agentsForRender below for why the two are kept apart rather than replay overwriting the live
+  // list.
+  replay: ReplayState | null = null;
 
   constructor(private send?: Sender) {
     // One subscription, covering all three ways an id can become read (markRead, markAllRead,
@@ -175,6 +193,93 @@ export class Store {
     this.send.send({ type: 'history:sessions' });
   }
 
+  /**
+   * Asks the server to build a timeline for one window and opens replay with a null timeline, so
+   * the UI can show a loading state instead of an empty or stale one.
+   *
+   * Unlike requestSessions, this is not remembered and re-sent on reconnect: a replay window is
+   * something the user is actively looking at right now, not a standing subscription, and Task 4
+   * owns what happens to an open replay across a connection drop.
+   */
+  requestReplay(from: number, to: number): void {
+    this.replay = { timeline: null, from, to, cursor: from, playing: false };
+    // Emitted BEFORE the request goes out, and emitted even when there is no sender. Entering
+    // replay is a change to what the world should be drawing the instant it happens: from here
+    // agentsForRender answers [] rather than the live agents, and the layers only find that out
+    // when an event tells them to re-read. Without this, clicking a day leaves today's agents
+    // walking around under a bar that says it is showing a past day, for the whole round trip it
+    // takes the server to read the transcripts.
+    this.emit({ type: 'replay' });
+    if (!this.send) return;
+    this.send.send({ type: 'replay:timeline', from, to });
+  }
+
+  /**
+   * Moves the playhead, clamped to the requested window. Clamping here (rather than trusting every
+   * caller, including a scrubber drag that can overshoot) is what keeps worldAt from ever being
+   * asked for a moment outside the timeline it was built for.
+   */
+  setCursor(t: number): void {
+    if (!this.replay) return;
+    const cursor = Math.min(Math.max(t, this.replay.from), this.replay.to);
+    this.replay = { ...this.replay, cursor };
+    this.emit({ type: 'replay' });
+  }
+
+  /** Starts or stops the playhead advancing on its own. Task 4 owns the clock that calls setCursor
+   *  on a tick; this just records what state that clock should be in. */
+  setPlaying(v: boolean): void {
+    if (!this.replay) return;
+    this.replay = { ...this.replay, playing: v };
+    this.emit({ type: 'replay' });
+  }
+
+  /** Leaves replay. state.agents was never touched by replay (see agentsForRender), so there is
+   *  nothing to restore here beyond clearing this field. */
+  exitReplay(): void {
+    this.replay = null;
+    // Dropped with it, or the whole timeline it holds (every ghost and every change of a day, which
+    // plan 1 measured at around 2,100 changes) stays reachable for the life of the tab, for a
+    // replay nobody is watching any more.
+    this.renderCache = null;
+    this.emit({ type: 'replay' });
+  }
+
+  /**
+   * What the world should actually draw: live agents normally, or a snapshot of the requested
+   * replay window otherwise. See the class-level note above for why this is an accessor rather than
+   * replay overwriting state.agents outright: live traffic keeps arriving and updating state.agents
+   * for as long as replay is open, so leaving replay shows the current world rather than one frozen
+   * at whatever it looked like when replay started.
+   *
+   * Returns [] while the timeline is still loading (replay.timeline is null), rather than falling
+   * through to live agents, so the world does not show today's agents wandering around under a
+   * replay bar that claims to be showing a past day.
+   */
+  agentsForRender(): Agent[] {
+    if (!this.replay) return this.state.agents;
+    if (!this.replay.timeline) return [];
+    const { timeline, cursor } = this.replay;
+    // Memoized on the timeline and the cursor together, which is sound because worldAt is pure:
+    // the same timeline at the same instant is the same world. Two things make this worth having
+    // rather than premature. AgentLayer and Minimap both call this, both on the Phaser frame, so
+    // the naive form does every agent's scan of the day's changes twice for one drawn frame. And
+    // a paused replay redraws the same instant forever, recomputing an answer that cannot have
+    // changed. Neither caller can share the work between them, since neither knows about the
+    // other, so it has to live here.
+    if (this.renderCache && this.renderCache.timeline === timeline && this.renderCache.cursor === cursor) {
+      return this.renderCache.agents;
+    }
+    const agents = worldAt(timeline, cursor);
+    this.renderCache = { timeline, cursor, agents };
+    return agents;
+  }
+
+  // Keyed on the timeline REFERENCE, not its contents. A new timeline object is a different reply
+  // from the server even when its window matches, and reference equality is the only check that
+  // stays correct without walking it.
+  private renderCache: { timeline: ReplayTimeline; cursor: number; agents: Agent[] } | null = null;
+
   // Invariant: upserts mutate the agents/notes arrays in place (splice-by-index or push), but
   // removals replace them with a new filtered array. Consumers must re-read store.state on every
   // event and must never rely on array reference identity to detect changes.
@@ -264,6 +369,20 @@ export class Store {
         this.sessions = msg.sessions;
         this.sessionsUnreadable = msg.unreadable;
         this.emit({ type: 'history' });
+        break;
+      // Guarded against two ways this response can be stale by the time it lands:
+      //   1. The user already called exitReplay() while the request was in flight. replay is null
+      //      at that point, and applying the timeline anyway would resurrect replay mode the user
+      //      explicitly left, for a window nobody is looking at any more.
+      //   2. A second requestReplay() ran before the first one answered. replay.from/to now names
+      //      the NEWER window, and an older response arriving after it must not win: applying it
+      //      would silently swap the newer window's ghosts for the wrong day's data. This is the
+      //      same shape as the stale-scan bug plan 1 fixed on the server, just on the client side of
+      //      the same message.
+      case 'replay:timeline':
+        if (!this.replay || this.replay.from !== msg.timeline.from || this.replay.to !== msg.timeline.to) break;
+        this.replay = { ...this.replay, timeline: msg.timeline, cursor: msg.timeline.from };
+        this.emit({ type: 'replay' });
         break;
     }
   }
