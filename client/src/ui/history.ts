@@ -334,15 +334,28 @@ export class HistoryPanel {
     const slot = CHART_W / days.length;
     const bars = days.map((d, i) => {
       const h = (d.count / max) * DAYS_H;
-      // The bar's own local midnight, so clicking it can replay that day without parsing the label
+      const x = i * slot + 1;
+      const w = Math.max(1, slot - 2);
+      // The day's own local midnight, so clicking it can replay that day without parsing the label
       // back into a date (it has no year in it to parse). Carried by EVERY day, the zero-count ones
       // included: `count` buckets a session on the day it ended and the replay timeline selects by
       // overlap, so a bar reading zero routinely has a day's work behind it (see onClick for the
-      // measurements). What the chart draws is unchanged; only whether it can be clicked is.
-      const day = ` data-day-start="${d.start}"`;
+      // measurements).
+      //
+      // It rides on a SEPARATE full height rect rather than on the drawn bar, and that is the whole
+      // point rather than a detail. A zero-count day draws at height 0, and an SVG rect with no area
+      // is not hit testable: it has no fill geometry, elementFromPoint never returns it, and a real
+      // click on that strip lands on the <svg> instead. Putting the attribute on the drawn bar made
+      // the markup say every day was a way in while the browser still refused 26 of the 30. The unit
+      // tests could not see it because dispatching a MouseEvent at an element skips hit testing
+      // altogether, which is the only reason it shipped.
+      //
+      // Transparent rather than styled, and drawn FIRST so the visible bar sits over it: the chart
+      // still draws exactly what it drew before, and only what can be clicked has changed.
+      const hit = `<rect class="history-day-hit" x="${round2(x)}" y="0" width="${round2(w)}" height="${DAYS_H}" fill="transparent" data-day-start="${d.start}"><title>${esc(`${d.label}: ${d.count}`)}</title></rect>`;
       // Kept even at height zero, so bar i is always day i: skipping empty days would silently
       // compress the month and make a quiet week look like a busy one.
-      return this.bar(i * slot + 1, DAYS_H - h, Math.max(1, slot - 2), h, `${d.label}: ${d.count}`, day);
+      return hit + this.bar(x, DAYS_H - h, w, h, `${d.label}: ${d.count}`);
     });
     return `<svg class="history-chart" data-chart="days" viewBox="0 0 ${CHART_W} ${DAYS_H}" preserveAspectRatio="none" role="img">${bars.join('')}</svg>`;
   }

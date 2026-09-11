@@ -81,8 +81,11 @@ test('the stats tab renders SVG bars for both charts', async ({ page }) => {
   // last bar (today, see perDay in historyData.ts) is the one with a real height; the rest of the
   // 30 day window is legitimately zero-height, so asserting on the first bar rather than the last
   // would be asserting on an empty day.
-  await expect(page.locator('svg[data-chart="days"] rect')).toHaveCount(30);
-  await expect(page.locator('svg[data-chart="days"] rect').last()).toBeVisible();
+  // Two rects per day: the drawn bar, plus the full height transparent one that carries the click
+  // (a zero-height bar cannot be clicked at all, see daysChart).
+  await expect(page.locator('svg[data-chart="days"] rect:not(.history-day-hit)')).toHaveCount(30);
+  await expect(page.locator('svg[data-chart="days"] rect.history-day-hit')).toHaveCount(30);
+  await expect(page.locator('svg[data-chart="days"] rect:not(.history-day-hit)').last()).toBeVisible();
   const projectBars = page.locator('svg[data-chart="projects"] rect');
   await expect(projectBars).toHaveCount(2);
   // A count alone is satisfied by width="NaN", which draws nothing at all and throws no error. The

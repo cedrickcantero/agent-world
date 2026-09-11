@@ -152,10 +152,18 @@ html, body { margin: 0; height: 100%; background: #07080c; color: #cfd3dc; font-
    the empty track past a short bar, where the halo simply disappears into the background it is
    copying. Cheaper than measuring text to keep it clear of the bar. */
 .history-chart-label { font-size: 10px; fill: #e6e9f0; stroke: #0d0f16; stroke-width: 3px; stroke-linejoin: round; paint-order: stroke fill; pointer-events: none; }
-/* A day bar the chart gave a data-day-start, which daysChart only does for a day that had
-   sessions in it. The pointer is the affordance: an empty day still draws its rect (bar i has to
-   stay day i) and deliberately does not get one, because there is nothing behind it to watch. */
+/* Every day is a way into replay, so every day gets the pointer. The click does not ride on the
+   drawn bar: a day with a count of zero draws at height 0, and a rect with no area cannot be
+   clicked at all, so daysChart lays a full height transparent rect under each bar to catch it.
+   A zero-count day is not an empty day, since a bar counts sessions that ENDED that day while a
+   replay selects the ones that were RUNNING. */
 .history-chart rect[data-day-start] { cursor: pointer; }
+/* The drawn bars take no pointer events, so the transparent hit rect underneath always receives
+   the click. Without this a TALL bar covers the middle of its own hit rect and swallows the click
+   that was meant for it, which is the same class of bug as the zero-height one above, just at the
+   other end of the range: the markup looks right and the browser disagrees. The <title> tooltip
+   lives on the hit rect for the same reason. */
+.history-chart[data-chart="days"] rect:not([data-day-start]) { pointer-events: none; }
 /* Docked along the bottom rather than in the top right corner the roster, the history panel and
    the agent panel share, so it never has to be part of their exclusive group: replay is something
    you watch the world during, and the bar has to survive opening any of them. z-index above the

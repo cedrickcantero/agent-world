@@ -290,8 +290,10 @@ describe('HistoryPanel stats tab', () => {
     panel.toggle();
     tab(root, 'stats');
     // 30 days is perDay's window, empty days included: a chart that omitted them would lie about
-    // the shape of a month.
-    expect(root.querySelectorAll('[data-chart="days"] rect')).toHaveLength(30);
+    // the shape of a month. Two rects per day: the drawn bar, plus a full height transparent one
+    // carrying the click (see daysChart for why a zero-height bar cannot take it).
+    expect(root.querySelectorAll('[data-chart="days"] rect:not(.history-day-hit)')).toHaveLength(30);
+    expect(root.querySelectorAll('[data-chart="days"] rect.history-day-hit')).toHaveLength(30);
     expect(root.querySelectorAll('[data-chart="projects"] rect')).toHaveLength(2);
   });
 
@@ -381,7 +383,7 @@ describe('HistoryPanel stats tab', () => {
     const { root, panel, onReplayDay } = harness([summary({ endedAt: NOW - DAY })]);
     panel.toggle();
     tab(root, 'stats');
-    const bars = [...root.querySelectorAll('[data-chart="days"] rect')];
+    const bars = [...root.querySelectorAll('[data-chart="days"] rect.history-day-hit')];
     expect(bars).toHaveLength(30);
     expect(bars[0].querySelector('title')?.textContent).toContain(': 0');
     bars[0].dispatchEvent(new MouseEvent('click', { bubbles: true }));
@@ -397,13 +399,24 @@ describe('HistoryPanel stats tab', () => {
   // attribute back onto only the busy days fails here even if the click handler is left alone. Real
   // reason, again: ten of this machine's last thirty days are drawn at zero while sessions were
   // running through them, and every one of those bars has to be a way in.
-  it('puts a day start on every bar, including the ones drawn at zero height', () => {
+  it('gives every day a full height hit target, including the days drawn at zero', () => {
+    // The attribute alone was not enough and shipping it that way was the bug: a zero-count day
+    // draws at height 0, and an SVG rect with no area cannot be clicked in a real browser. So this
+    // asserts the GEOMETRY, not just the attribute, since a MouseEvent dispatched straight at an
+    // element skips hit testing and would pass either way.
     const { root, panel } = harness([summary({ endedAt: NOW - DAY })]);
     panel.toggle();
     tab(root, 'stats');
-    const bars = [...root.querySelectorAll('[data-chart="days"] rect')];
-    expect(bars).toHaveLength(30);
-    expect(bars.every((b) => (b as HTMLElement).dataset.dayStart)).toBe(true);
+    const hits = [...root.querySelectorAll('[data-chart="days"] rect.history-day-hit')];
+    expect(hits).toHaveLength(30);
+    expect(hits.every((b) => (b as HTMLElement).dataset.dayStart)).toBe(true);
+    expect(hits.every((b) => Number(b.getAttribute('height')) > 0)).toBe(true);
+    expect(hits.every((b) => Number(b.getAttribute('width')) > 0)).toBe(true);
+
+    // And the drawn bars are untouched: the chart still says exactly what it said before, including
+    // the zero-height bar that keeps bar i aligned with day i.
+    const drawn = [...root.querySelectorAll('[data-chart="days"] rect:not(.history-day-hit)')];
+    expect(drawn.filter((b) => Number(b.getAttribute('height')) === 0).length).toBe(29);
   });
 
   // The bars are drawn by the same private helper the projects chart uses, which grew an attribute

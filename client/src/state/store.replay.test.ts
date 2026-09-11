@@ -42,6 +42,21 @@ describe('Store replay', () => {
     expect(moved.map((a) => a.id)).toEqual(first.map((a) => a.id));
   });
 
+  it('drops the cached world when replay is left, rather than pinning the day for the tab\'s life', () => {
+    // The cache holds a whole day: every ghost and every change, which plan 1 measured at around
+    // 2,100 changes for a busy one. Leaving replay has to release it, or watching three days in a
+    // session keeps all three reachable until the tab closes. Asserted through the private field
+    // because the leak has no observable behaviour: agentsForRender never reads the cache while
+    // replay is null, which is exactly why nothing else can catch this.
+    const s = new Store();
+    s.requestReplay(T0, T1);
+    s.apply({ type: 'replay:timeline', timeline: timeline() });
+    s.agentsForRender();
+    expect((s as unknown as { renderCache: unknown }).renderCache).not.toBeNull();
+    s.exitReplay();
+    expect((s as unknown as { renderCache: unknown }).renderCache).toBeNull();
+  });
+
   it('does not serve a cached world from a previous replay', () => {
     // The cache is keyed on the timeline reference for exactly this: leaving replay and entering
     // a different day lands on the same cursor value whenever both windows start at the same

@@ -254,6 +254,28 @@ describe('dayWindow', () => {
       expect([end.getMonth(), end.getDate(), end.getHours()]).toEqual([2, 9, 0]);
     });
   });
+
+  // The autumn clock change, which is the case the calendar arithmetic above makes WORSE rather
+  // than better: 2025-11-02 is a real fall back in America/New_York, so its local day is 25 hours,
+  // and the server rejects anything over 24 with an error the client has no state for. The bar
+  // would sit on "reading this day from the transcripts" forever over an empty office.
+  it('clamps the 25 hour autumn day back to 24, so the server will answer it', () => {
+    withTimeZone('America/New_York', () => {
+      const start = new Date(2025, 10, 2).setHours(0, 0, 0, 0);
+      const { from, to } = dayWindow(start);
+      expect(to - from).toBe(24 * 60 * 60 * 1000);
+    });
+  });
+
+  // The spring day stays whole, so the clamp cannot be a blanket "always 24 hours" that quietly
+  // undoes the calendar arithmetic it sits behind. 2026-03-08 is a real spring forward there.
+  it('leaves the 23 hour spring day alone', () => {
+    withTimeZone('America/New_York', () => {
+      const start = new Date(2026, 2, 8).setHours(0, 0, 0, 0);
+      const { from, to } = dayWindow(start);
+      expect(to - from).toBe(23 * 60 * 60 * 1000);
+    });
+  });
 });
 
 describe('perProject', () => {
@@ -280,25 +302,4 @@ describe('perProject', () => {
     expect(perProject([])).toEqual([]);
   });
 
-  // The autumn clock change, which is the case the calendar arithmetic above makes WORSE rather
-  // than better: 2025-11-02 is a real fall back in America/New_York, so its local day is 25 hours,
-  // and the server rejects anything over 24 with an error the client has no state for. The bar
-  // would sit on "reading this day from the transcripts" forever over an empty office.
-  it('clamps the 25 hour autumn day back to 24, so the server will answer it', () => {
-    withTimeZone('America/New_York', () => {
-      const start = new Date(2025, 10, 2).setHours(0, 0, 0, 0);
-      const { from, to } = dayWindow(start);
-      expect(to - from).toBe(24 * 60 * 60 * 1000);
-    });
-  });
-
-  // The spring day stays whole, so the clamp cannot be a blanket "always 24 hours" that quietly
-  // undoes the calendar arithmetic it sits behind. 2026-03-08 is a real spring forward there.
-  it('leaves the 23 hour spring day alone', () => {
-    withTimeZone('America/New_York', () => {
-      const start = new Date(2026, 2, 8).setHours(0, 0, 0, 0);
-      const { from, to } = dayWindow(start);
-      expect(to - from).toBe(23 * 60 * 60 * 1000);
-    });
-  });
 });

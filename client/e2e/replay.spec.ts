@@ -50,8 +50,9 @@ async function ready(page: Page) {
 }
 
 /** Opens the history panel's stats tab and clicks the last day bar that has anything in it, which
- *  is today's: both fixture sessions ended a few hours ago. Every empty bar in the 30 day window is
- *  deliberately not clickable and so carries no data-day-start (see daysChart).
+ *  is today's: both fixture sessions ended a few hours ago. Every day in the 30 day window is a way
+ *  in, including the ones drawn at zero height, through a full height transparent hit rect (see
+ *  daysChart, and the test at the bottom of this file that clicks one for real).
  *
  *  The LAST rather than the only one: run in the small hours, the session that ended seven thousand
  *  seconds ago falls on yesterday's bar, which would make two of them clickable. Today's is the one
@@ -59,7 +60,7 @@ async function ready(page: Page) {
 async function replayToday(page: Page) {
   await page.locator('[data-history]').click();
   await page.locator('.history-tab[data-tab="stats"]').click();
-  const clickable = page.locator('svg[data-chart="days"] rect[data-day-start]');
+  const clickable = page.locator('svg[data-chart="days"] rect.history-day-hit');
   await expect(clickable.last()).toBeVisible();
   await clickable.last().click();
   await expect(page.locator('.replay-bar')).toHaveCount(1);
@@ -194,4 +195,35 @@ test('travelling to an agent is refused while replay is open, and works again af
   await page.evaluate(() => (window as any).__app.goToAgent('sess1'));
   await expect(page.locator('#panel h4')).toContainText('fixture-agent');
   await expect.poll(() => movedSince(page, before), { timeout: 5000 }).toBeGreaterThan(0);
+});
+
+// The guard for the bug that shipped. Every day bar has to be a way in, including a day drawn at
+// zero height, because a bar's height counts sessions that ENDED that day while a replay selects
+// sessions that were RUNNING, and on a real machine those disagree on about a third of days.
+//
+// This has to be a REAL click, and it has to be in this file rather than in a unit test. The first
+// attempt put data-day-start on the drawn bar, which for a zero-count day is a rect of height 0: no
+// area, no fill geometry, not hit testable, so the click landed on the <svg> and nothing happened.
+// Every unit test still passed, because dispatching a MouseEvent at an element skips hit testing
+// entirely, and the markup looked right in every one of them. Only a browser can tell the
+// difference, which is exactly what Playwright is here for.
+test('a day bar drawn at zero height is still a way into replay', async ({ page }) => {
+  await ready(page);
+  await page.locator('[data-history]').click();
+  await page.locator('.history-tab[data-tab="stats"]').click();
+
+  // The oldest bar of the 30 day window. The fixture's sessions both ended today, so this day has
+  // a count of zero and its drawn bar has no height at all.
+  const hits = page.locator('svg[data-chart="days"] rect.history-day-hit');
+  await expect(hits).toHaveCount(30);
+  const oldest = hits.first();
+  await expect(oldest).toHaveAttribute('data-day-start', /\d+/);
+
+  // Asserted rather than assumed: if the fixture ever changes so the oldest day is not empty, this
+  // test would quietly stop testing the thing it is named for.
+  const drawn = page.locator('svg[data-chart="days"] rect:not(.history-day-hit)').first();
+  expect(await drawn.getAttribute('height')).toBe('0');
+
+  await oldest.click();
+  await expect(page.locator('.replay-bar')).toHaveCount(1);
 });

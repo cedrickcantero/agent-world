@@ -50,10 +50,11 @@ export function worldAt(timeline: ReplayTimeline, t: number): Agent[] {
         // `since` is only ever read as "how long has this held" and the agent never left. Without
         // this the settle window restarts on every resumption, and an agent standing at the
         // terminal between two Bash calls is sent home for two seconds and walked straight back.
-        // This mirrors AgentLayer's own resumption rule for the live world, deliberately: the two
-        // must agree, or the same session would animate one way live and another in replay. Plan 1
-        // measured that roughly half of all recorded changes are exactly this shape, an assistant
-        // thinking between tool calls, so it is the common case rather than a corner.
+        // This mirrors AgentLayer's own resumption rule for the live world, deliberately, so that
+        // the same session animates the same way in both. Plan 1 measured that roughly half of all
+        // recorded changes are exactly this shape, an assistant thinking between tool calls, so it
+        // is the common case rather than a corner. See the note at the bottom of this function for
+        // the two shapes where the two paths provably cannot agree.
         const resumed = inForce !== undefined
           && stoppedAt !== undefined
           && change.at - stoppedAt < RETURN_MS
@@ -93,6 +94,23 @@ export function worldAt(timeline: ReplayTimeline, t: number): Agent[] {
     // the rule replay was missing: measured on a real day it changed where a ghost stood at about
     // one instant in a thousand, roughly twenty times per agent per day, each one a visible walk
     // home and straight back.
+    //
+    // WHAT THIS STILL DOES NOT MIRROR, because it cannot on today's wire format. `held` is only set
+    // when a null change separates the two activities, so two shapes fall outside it, both measured
+    // on the real corpus at about 47 divergent moments per 2,500 changes:
+    //
+    //   1. A direct kind to kind change with no null between (the fold emits one whenever a tool_use
+    //      follows a tool_result with nothing in between). Live holds the old prop; here there is no
+    //      stop to measure from, so the newcomer is returned unsettled and the agent walks home.
+    //   2. A newcomer that stops before it settles. Live never leaves the old prop at all, because
+    //      the third branch deliberately does not touch its cache; here the newcomer is already in
+    //      force and lingers at a prop the agent never settled at.
+    //
+    // The root cause is structural rather than an oversight: the live rules measure from when an
+    // activity left the WIRE, and the server's own `lastAt` is deliberately not sent (see the
+    // server's replay/changes.ts). Closing these would mean putting it on the wire. Recorded here
+    // rather than papered over, because a comment claiming parity this code does not have is worse
+    // than the gap itself.
     if (last !== undefined && stoppedAt === undefined && held !== undefined && heldStoppedAt !== undefined
       && t - last.at < SETTLE_MS && t - heldStoppedAt < RETURN_MS) {
       last = held;
