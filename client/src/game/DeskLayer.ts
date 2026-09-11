@@ -73,7 +73,11 @@ export class DeskLayer {
   }
 
   private onEvent(e: StoreEvent) {
-    if (e.type === 'snapshot' || e.type === 'map' || e.type === 'agent:upsert' || e.type === 'agent:remove') this.sync();
+    // 'replay' belongs here for the same reason the agent events do: whether a desk reads as
+    // occupied is a fact about the agent list, and replay swaps which list that is. Without it the
+    // nameplates keep lighting up for the sessions running RIGHT NOW while you watch a past day,
+    // and the desks that day's agents are actually sitting at read as empty.
+    if (e.type === 'snapshot' || e.type === 'map' || e.type === 'agent:upsert' || e.type === 'agent:remove' || e.type === 'replay') this.sync();
   }
 
   private sync() {
@@ -88,7 +92,9 @@ export class DeskLayer {
     for (const d of desks) {
       const existing = this.markers.get(d.id);
       if (existing) existing.apply(d); else this.markers.set(d.id, new DeskMarker(this.scene, d));
-      const occupied = isDeskOccupied(d, this.store.state.agents);
+      // agentsForRender, not state.agents: the desks have to agree with the sprites the world is
+      // actually drawing. See onEvent above.
+      const occupied = isDeskOccupied(d, this.store.agentsForRender());
       // name and title pass through raw, matching every other overlay.set() call in this codebase
       // (LibraryLayer.ts, AgentLayer.ts): Overlay's sinks are textContent/the title property,
       // both plain text, never innerHTML, so pre-escaping here would show literal `&#39;` etc.

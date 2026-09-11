@@ -35,3 +35,23 @@ export function exclusiveOpen<A extends unknown[]>(
     open(...args);
   };
 }
+
+/**
+ * The same idea for something that is not a toggle.
+ *
+ * exclusiveOpen's `!panel.open` guard is there so that pressing a key to shut a panel does not also
+ * shut its neighbours, which is right when `open` toggles. Replay is not a toggle: clicking a day
+ * bar always opens that day, and it can legitimately be clicked again while the bar is already up.
+ * Under the toggling guard the second click closed nothing, so opening the history panel, clicking
+ * a second day, and watching it switch left the panel sitting over the world it had just been asked
+ * to show. This one closes the others every time, because every call is an open.
+ */
+export function alwaysExclusive<A extends unknown[]>(
+  others: readonly ClosablePanel[],
+  open: (...args: A) => void,
+): (...args: A) => void {
+  return (...args: A) => {
+    for (const other of others) other.close();
+    open(...args);
+  };
+}

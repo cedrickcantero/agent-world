@@ -323,6 +323,57 @@ transcript index cache, so an unchanged file is never re-read on the next scan, 
 already described in Attention, above. Both live under `DATA_DIR`, at `${DATA_DIR}/index.json` and
 `${DATA_DIR}/events.jsonl`, the one directory this server writes to at all.
 
+## Replay
+
+Click a day in the Stats tab and the world becomes that day. Every bar is clickable, including the
+ones drawn at zero height: a bar's height counts the sessions that ENDED that day, while a replay
+selects every session that was RUNNING at any point in the day, and on a real machine those two
+disagree all the time. Measured here, 40 of 121 sessions span a local midnight, and ten of the last
+thirty days show an empty bar while several sessions were working through them. A day that really
+has nothing in it says so on the replay bar rather than by refusing to open. Clicking a bar asks the
+server for `replay:timeline` covering that local calendar day, midnight to the next midnight, and
+puts a bar along the bottom of the window: the date being replayed, a playhead you can drag, play
+and pause, a speed of 1x, 10x or 60x, and the way out. The window is a local day taken with calendar
+arithmetic rather than by adding 24 hours, so the day the clocks change is still asked for whole,
+and it is clamped to 24 hours so the autumn day that is 25 hours long is still a request the server
+will accept. The server caps a request at 24 hours, and a day bar is the only way in, so a day is
+also the widest thing the client can ask for.
+
+Nothing is recorded for this. The timeline is derived on request from the same transcripts the
+History panel already indexes, sitting where Claude Code wrote them, so a day that happened before
+this app was ever installed replays exactly as well as yesterday. What comes back is the agents
+that overlapped the window and the moments their activity CHANGED, not a frame by frame recording:
+a run of forty `Read` calls is one change, because it is one visit to the filing cabinet, which is
+what lets a whole day arrive in a single message. Two figures worth knowing before you click, both
+measured on a real machine: a busy day is around 150MB of transcript, read once when you ask for
+it, and roughly half the changes in the answer are an agent pausing between tools rather than going
+anywhere new.
+
+While replay is open the world draws that day's agents instead of today's, and they are ghosts: not
+clickable, no highlight, `E` does nothing, and the roster, the `N` key and a clicked desktop
+notification will not walk you anywhere. That is deliberate rather than unfinished. A ghost's
+status, current tool, transcript tail and task list are not in the timeline, only where it was and
+what it was doing, so a panel opened on one would render mostly blank fields and read as broken
+rather than as honestly empty. Travelling is refused for a sharper reason: a session that ran on
+the replayed day may well still be running right now, so "take me to that agent" has a perfectly
+valid live answer, and following it would walk you across the office to today's seat in the middle
+of watching yesterday. Live traffic keeps arriving the whole time, into the live world rather than
+into the one on screen, so leaving replay shows the office as it is at that moment rather than as
+it was when you started watching.
+
+Replay uses TODAY's rooms. Cubicles come from your configured projects, which change rarely, so a
+past day is replayed in the present office: a project you created since then simply has an empty
+room, and a project you deleted has no room at all. The alternative, reconstructing the floor plan
+of the day in question, would need a record of the layout over time, which is exactly the kind of
+thing this feature exists not to keep.
+
+Two states get said out loud rather than left to be inferred from an empty floor. While the request
+is in flight the bar says it is reading the day, and if the answer comes back with nobody in it the
+bar says the day was quiet. Both draw the same empty world, and an empty world under a bar that
+says nothing is indistinguishable from a broken one. Transcripts the window could not read are
+counted on the bar too, for the same reason the Sessions tab counts them: a partial day with
+nothing saying so reads as a complete day that was quieter than it was.
+
 ## Projects on the floor
 
 Set `PROJECT_DIRS` to one or more workspace roots (colon separated, the same shape as `PATH`) and

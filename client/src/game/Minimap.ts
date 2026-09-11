@@ -140,9 +140,18 @@ export class Minimap {
     // The sprite's own point where there is one, the seat otherwise: an agent walking out of the
     // world has already been dropped from the sprite map while its leaving tween finishes, and a
     // brand new agent is drawn from the snapshot before the layer has built anything for it.
-    for (const a of this.store.state.agents) {
+    //
+    // Reads through the same accessor AgentLayer.sync() does (ghosts while replay is open, live
+    // agents otherwise -- see Store.agentsForRender), rather than state.agents directly: the two
+    // layers drawing from different lists is exactly how the minimap could show today's dots under
+    // a world full of yesterday's ghosts.
+    for (const a of this.store.agentsForRender()) {
       const p = this.agentPointAt(a.id) ?? a.position;
-      g.fillStyle(dotColorFor(a.status, this.store.events.unreadFor(a.id)), 1);
+      // Suppressed during replay for the same reason AgentLayer suppresses the needs-you badge:
+      // a ghost's id is a live session id, so an attention coloured dot here would be reporting a
+      // prompt outstanding TODAY on top of a day you are only watching.
+      const needsYou = !this.store.replay && this.store.events.unreadFor(a.id);
+      g.fillStyle(dotColorFor(a.status, needsYou), 1);
       g.fillCircle(p.x, p.y, r * 1.4);
     }
     g.fillStyle(0xffffff, 1); g.fillRect(avatar.x - r * 1.5, avatar.y - r * 1.5, r * 3, r * 3);

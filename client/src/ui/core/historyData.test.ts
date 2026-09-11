@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { SessionSummary } from '@agent-world/shared';
-import { durationLabel, matchesQuery, perDay, perProject, sessionLabel, whenLabel } from './historyData.js';
+import { dayWindow, durationLabel, matchesQuery, perDay, perProject, sessionLabel, whenLabel } from './historyData.js';
 
 const DAY = 24 * 60 * 60 * 1000;
 const T0 = Date.parse('2026-09-07T12:00:00.000Z');
@@ -23,6 +23,32 @@ function crossesUtcMidnight(base: number): number {
   d.setHours(d.getTimezoneOffset() < 0 ? 0 : 23, 30, 0, 0);
   return d.getTime();
 }
+
+/**
+ * Runs `fn` with the process timezone temporarily changed, and puts it back afterwards.
+ *
+ * The suite pins TZ to Asia/Manila (see client/vitest.config.ts) precisely because that zone is
+ * UTC+8 all year round with no daylight saving, so every other test in this file asks a real
+ * question about LOCAL days rather than one a UTC implementation would also pass. The cost is that
+ * the daylight saving question cannot be asked from inside it at all: every day in Manila is
+ * exactly 24 hours long, so an implementation that steps by 86_400_000 is indistinguishable there
+ * from one that steps by a calendar day. The two tests below borrow a zone that does change.
+ *
+ * Node re-reads TZ and drops its date cache when process.env.TZ is assigned, so the switch takes
+ * effect on the very next Date constructed. If it ever stops doing that, these tests fail loudly
+ * rather than going quiet: both assert the 23 hour figure that only a real spring forward produces,
+ * which Manila can never satisfy.
+ */
+function withTimeZone<T>(tz: string, fn: () => T): T {
+  const before = process.env.TZ;
+  process.env.TZ = tz;
+  try { return fn(); } finally { process.env.TZ = before; }
+}
+
+// The Sunday America/New_York springs forward in 2026: local midnight to local midnight is 23
+// hours, and 01:00 through 01:59 never happens.
+const SPRING_FORWARD = { year: 2026, month: 2, day: 8 };
+const HOUR = 60 * 60 * 1000;
 
 const session = (over: Partial<SessionSummary> = {}): SessionSummary => ({
   sessionId: '7e713ff5-d95b-4a0c-85dc-a81822175e58', cwd: '/w/demo', project: 'demo',
@@ -168,6 +194,66 @@ describe('perDay', () => {
   it('labels each day', () => {
     expect(perDay([], T0, 1)[0].label).toMatch(/\d/);
   });
+
+  // What makes a bar clickable: a replay window needs an instant, and the label has no year in it
+  // to parse one back out of. Each bar's own local midnight, and the same day the label names, so a
+  // bar cannot say 03-09 and replay 03-08.
+  it('carries the local midnight each bar covers, agreeing with that bar own label', () => {
+    const days = perDay([], T0, 3);
+    for (const d of days) {
+      const at = new Date(d.start);
+      expect([at.getHours(), at.getMinutes(), at.getSeconds(), at.getMilliseconds()]).toEqual([0, 0, 0, 0]);
+      expect(localMonthDay(d.start)).toBe(d.label);
+    }
+    expect(days.at(-1)!.start).toBe(new Date(T0).setHours(0, 0, 0, 0));
+  });
+
+  // Why perDay steps its cursor with setDate rather than by subtracting 24 hours, now that the
+  // cursor is a value the chart hands out rather than only something it labels from. Under the
+  // fixed-millisecond form the day after a spring forward starts at 01:00 rather than at midnight,
+  // and every bar from there on is an hour into the wrong day.
+  it('steps each bar start by a local day across a spring forward, not by 24 hours', () => {
+    withTimeZone('America/New_York', () => {
+      const now = new Date(SPRING_FORWARD.year, SPRING_FORWARD.month, SPRING_FORWARD.day + 2, 12).getTime();
+      const days = perDay([], now, 4);
+      expect(days.map((d) => d.label)).toEqual(['03-07', '03-08', '03-09', '03-10']);
+      // Every bar still starts at its own local midnight, which is the property under test...
+      for (const d of days) expect(new Date(d.start).getHours()).toBe(0);
+      // ...and the gap that proves the zone really did change under this test: 23 hours across the
+      // Sunday the clock jumped, 24 on either side of it.
+      expect(days[1].start - days[0].start).toBe(24 * HOUR);
+      expect(days[2].start - days[1].start).toBe(23 * HOUR);
+      expect(days[3].start - days[2].start).toBe(24 * HOUR);
+    });
+  });
+});
+
+describe('dayWindow', () => {
+  it('runs from one local midnight to the next', () => {
+    const start = new Date(T0).setHours(0, 0, 0, 0);
+    const { from, to } = dayWindow(start);
+    expect(from).toBe(start);
+    expect(to - from).toBe(DAY);
+    // Half open: the next day's own midnight, so two consecutive days meet exactly rather than
+    // overlapping on one instant or leaving a millisecond between them.
+    expect(new Date(to).getDate()).toBe(new Date(start).getDate() + 1);
+    expect(new Date(to).getHours()).toBe(0);
+  });
+
+  // The bug this exists to rule out: `to = start + 86_400_000`. On the day a clock springs forward
+  // that lands at 01:00 the NEXT morning, so clicking that bar replays an hour of the following day
+  // as well; on the day it falls back it lands at 23:00 the same evening and silently drops the
+  // day's last hour. The 23 hour figure below is what only a real local day can produce.
+  it('still asks for exactly the whole day when the clocks spring forward', () => {
+    withTimeZone('America/New_York', () => {
+      const start = new Date(SPRING_FORWARD.year, SPRING_FORWARD.month, SPRING_FORWARD.day).getTime();
+      const { from, to } = dayWindow(start);
+      expect(from).toBe(start);
+      expect(to - from).toBe(23 * HOUR);
+      const end = new Date(to);
+      expect([end.getMonth(), end.getDate(), end.getHours()]).toEqual([2, 9, 0]);
+    });
+  });
 });
 
 describe('perProject', () => {
@@ -192,5 +278,27 @@ describe('perProject', () => {
 
   it('is empty for no sessions', () => {
     expect(perProject([])).toEqual([]);
+  });
+
+  // The autumn clock change, which is the case the calendar arithmetic above makes WORSE rather
+  // than better: 2025-11-02 is a real fall back in America/New_York, so its local day is 25 hours,
+  // and the server rejects anything over 24 with an error the client has no state for. The bar
+  // would sit on "reading this day from the transcripts" forever over an empty office.
+  it('clamps the 25 hour autumn day back to 24, so the server will answer it', () => {
+    withTimeZone('America/New_York', () => {
+      const start = new Date(2025, 10, 2).setHours(0, 0, 0, 0);
+      const { from, to } = dayWindow(start);
+      expect(to - from).toBe(24 * 60 * 60 * 1000);
+    });
+  });
+
+  // The spring day stays whole, so the clamp cannot be a blanket "always 24 hours" that quietly
+  // undoes the calendar arithmetic it sits behind. 2026-03-08 is a real spring forward there.
+  it('leaves the 23 hour spring day alone', () => {
+    withTimeZone('America/New_York', () => {
+      const start = new Date(2026, 2, 8).setHours(0, 0, 0, 0);
+      const { from, to } = dayWindow(start);
+      expect(to - from).toBe(23 * 60 * 60 * 1000);
+    });
   });
 });

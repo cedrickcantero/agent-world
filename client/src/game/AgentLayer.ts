@@ -97,15 +97,30 @@ export class AgentLayer {
   private edgeFor(a: Agent) { return { x: TILE * 1.5, y: a.position.y }; }
 
   private onEvent(e: StoreEvent) {
-    if (e.type === 'snapshot' || e.type === 'map') this.sync();
-    else if (e.type === 'agent:upsert') this.upsert(e.agent);
-    else if (e.type === 'agent:remove') this.remove(e.id);
+    // 'replay' fires on every requestReplay/setCursor/setPlaying/exitReplay and on the timeline
+    // response landing (Store.apply's 'replay:timeline' case) -- every moment the answer
+    // agentsForRender() gives can change -- so sync() is the one handler that has to run for it,
+    // exactly as it already does for a live snapshot or map change.
+    if (e.type === 'snapshot' || e.type === 'map' || e.type === 'replay') this.sync();
+    // Live traffic keeps arriving on the socket the whole time replay is open -- Store.state.agents
+    // is never touched by replay, only shadowed by agentsForRender() (see store.replay.test.ts's "a
+    // live agent:upsert during replay still updates state.agents") -- so without this guard a real
+    // agent:upsert landing mid-replay would splice a live sprite in next to the ghosts sync() just
+    // built from the timeline, and the "none for the live agents" invariant would silently break the
+    // moment another session did anything. sync() is what replay relies on to rebuild the roster
+    // instead, driven by the 'replay' branch above.
+    else if (e.type === 'agent:upsert' && !this.store.replay) this.upsert(e.agent);
+    else if (e.type === 'agent:remove' && !this.store.replay) this.remove(e.id);
   }
 
   private sync() {
-    const live = new Set(this.store.state.agents.map((a) => a.id));
+    // Ghosts while replay is open, live agents otherwise -- see Store.agentsForRender. This is the
+    // single accessor every roster rebuild goes through, so the sprite set can never disagree with
+    // what the rest of the world (the minimap, WorldScene's own clock) is showing.
+    const agents = this.store.agentsForRender();
+    const live = new Set(agents.map((a) => a.id));
     for (const id of [...this.sprites.keys()]) if (!live.has(id)) this.remove(id);
-    for (const a of this.store.state.agents) this.upsert(a);
+    for (const a of agents) this.upsert(a);
   }
 
   private upsert(a: Agent) {
@@ -164,7 +179,11 @@ export class AgentLayer {
   private refreshOverlay(s: AgentSprite) {
     const a = s.agent;
     const dim = this.dimProject !== null && a.project !== this.dimProject;
-    const needsYou = this.store.events.unreadFor(a.id);
+    // Never on a ghost. An unread event belongs to a LIVE session and a ghost's id IS a live
+    // session id, because a replay window is a past day and a session from that day can still be
+    // running now. So the badge would be answering a question about today while pointing at
+    // yesterday, and it would be inviting a click on the one thing nearest() deliberately refuses.
+    const needsYou = !this.store.replay && this.store.events.unreadFor(a.id);
     s.setDimmed(dim);
     this.overlay.set(a.id, { x: a.position.x, y: a.position.y, name: truncateName(a.name), bubble: bubbleFor(a), bubbleClass: a.status, cls: `${a.kind === 'subagent' ? 'sub' : ''} ${dim ? 'dim' : ''} ${needsYou ? 'needs-you' : ''}` });
   }
@@ -244,6 +263,15 @@ export class AgentLayer {
    * is only the arrival of the resumed activity that undoes it.
    */
   private effectiveActivity(a: Agent, now: number): Activity | undefined {
+    // Replay does not use this cache at all, and must not. Everything below reconstructs the
+    // linger and the resumption rule from what earlier FRAMES happened to show, which is the right
+    // answer for a live socket delivering one report at a time. In replay the whole day is already
+    // in hand, so worldAt derives both rules from the timeline itself and hands back the finished
+    // activity. Running them again here would stack a second linger on top of the derived one, and
+    // then dragging the scrubber to an instant would disagree with playing up to it, which is the
+    // one property replay rendering has to hold.
+    if (this.store.replay) return a.activity;
+
     const held = this.lastActivity.get(a.id);
     // The held entry counts only while its linger is unexpired. Computed once here because both
     // branches below need it: an absent activity is held over by it, and an incoming one is judged
@@ -327,7 +355,16 @@ export class AgentLayer {
    */
   destinationOf(id: string): Position | undefined { return this.aimed.get(id); }
 
+  /**
+   * The nearest sprite in range, or null while replay is open no matter how close the coordinates
+   * are. This is deliberate, not a shortcut: a ghost's `status`, `currentTool`, `tail` and `tasks`
+   * are not in the timeline (worldAt only ever reconstructs `activity`), so a panel opened on one
+   * would render mostly blank fields and look broken rather than plainly, honestly empty. Refusing
+   * to find anything here is what keeps replay strictly a thing you watch -- no highlight, E does
+   * nothing, and WorldScene.travelTo has nowhere to send the avatar.
+   */
   nearest(x: number, y: number, radius: number): AgentSprite | null {
+    if (this.store.replay) return null;
     const candidates = [...this.sprites.values()].map((s) => ({ x: s.sprite.x, y: s.sprite.y, sprite: s }));
     return pickNearest(candidates, x, y, radius)?.sprite ?? null;
   }

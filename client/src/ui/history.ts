@@ -1,7 +1,7 @@
 import type { SessionSummary, WorldEvent } from '@agent-world/shared';
 import type { Store } from '../state/store.js';
 import { describeEvent, agoLabel } from './roster.js';
-import { durationLabel, matchesQuery, perDay, perProject, sessionLabel, whenLabel } from './core/historyData.js';
+import { durationLabel, matchesQuery, perDay, perProject, sessionLabel, whenLabel, type DayCount } from './core/historyData.js';
 import { capLinks, esc } from './core/format.js';
 import { EVENT_MAX } from '../state/eventStore.js';
 
@@ -75,6 +75,10 @@ export class HistoryPanel {
     private root: HTMLElement,
     private store: Store,
     private onOpenSession: (sessionId: string, cwd: string) => void,
+    // Handed the local midnight of the bar that was clicked, not the window: what a day bar knows
+    // is which day it is, and turning that into a from/to pair is a decision about the replay
+    // request (see dayWindow in historyData.ts), which main.ts owns along with the bar it opens.
+    private onReplayDay: (start: number) => void,
     private now: () => number = Date.now,
   ) {}
 
@@ -159,6 +163,30 @@ export class HistoryPanel {
     const target = ev.target as HTMLElement;
     const tab = target.closest('.history-tab') as HTMLElement | null;
     if (tab?.dataset.tab) { this.selectTab(tab.dataset.tab as Tab); return; }
+    // BEFORE the session row lookup below, which returns early when nothing was hit: a day bar is
+    // not a session row, so anything placed after that early return can never run for one.
+    //
+    // EVERY day bar carries the attribute, including the ones the chart draws at zero height. The
+    // count on a bar comes from perDay, which buckets a session on the day it ENDED, while the
+    // timeline the server builds selects by OVERLAP, and the two disagree constantly: measured on
+    // the real corpus on this machine, 40 of 121 sessions span a local midnight and ten of the last
+    // thirty days have a count of zero while 2 to 9 sessions were actually running in them. A bar
+    // that refused to open because its count was zero was therefore hiding real days: 2026-08-19
+    // answers with 8 ghosts and 374 changes behind a bar drawn as empty. This is the exact error
+    // the spec names ("a session that runs past midnight is invisible on the day it did most of its
+    // work if you select by end date") and that part 1 fixed on the server.
+    //
+    // A day that really does have nothing in it is answered by the replay bar's `quiet` branch,
+    // which says so in words. That branch was unreachable until this changed, because a day that
+    // ended a session necessarily overlaps its own window.
+    const day = target.closest('[data-day-start]') as HTMLElement | null;
+    if (day?.dataset.dayStart) {
+      // Left open, like the session row below: main.ts wraps this callback in the same exclusive
+      // group the other overlays use, so whether this panel gets out of the way is decided there,
+      // once, rather than here and at every other entry point separately.
+      this.onReplayDay(Number(day.dataset.dayStart));
+      return;
+    }
     const row = target.closest('.history-row.session') as HTMLElement | null;
     if (!row) return;
     const sessionId = row.dataset.sessionId;
@@ -298,7 +326,7 @@ export class HistoryPanel {
 
   /** A column per day, oldest left. Bars are a fraction of the busiest day rather than of an absolute
    *  scale: the question this answers is "which days were busy", not "how many is a lot". */
-  private daysChart(days: readonly { label: string; count: number }[]): string {
+  private daysChart(days: readonly DayCount[]): string {
     const max = Math.max(0, ...days.map((d) => d.count));
     // Nothing to divide by, and a row of zero-height bars is a chart claiming to say something it
     // does not. The sessions tab has already said there are none.
@@ -306,9 +334,15 @@ export class HistoryPanel {
     const slot = CHART_W / days.length;
     const bars = days.map((d, i) => {
       const h = (d.count / max) * DAYS_H;
+      // The bar's own local midnight, so clicking it can replay that day without parsing the label
+      // back into a date (it has no year in it to parse). Carried by EVERY day, the zero-count ones
+      // included: `count` buckets a session on the day it ended and the replay timeline selects by
+      // overlap, so a bar reading zero routinely has a day's work behind it (see onClick for the
+      // measurements). What the chart draws is unchanged; only whether it can be clicked is.
+      const day = ` data-day-start="${d.start}"`;
       // Kept even at height zero, so bar i is always day i: skipping empty days would silently
       // compress the month and make a quiet week look like a busy one.
-      return this.bar(i * slot + 1, DAYS_H - h, Math.max(1, slot - 2), h, `${d.label}: ${d.count}`);
+      return this.bar(i * slot + 1, DAYS_H - h, Math.max(1, slot - 2), h, `${d.label}: ${d.count}`, day);
     });
     return `<svg class="history-chart" data-chart="days" viewBox="0 0 ${CHART_W} ${DAYS_H}" preserveAspectRatio="none" role="img">${bars.join('')}</svg>`;
   }
@@ -344,9 +378,14 @@ export class HistoryPanel {
   }
 
   /** One bar, with its label as a <title> child so the browser's own tooltip names it on hover and
-   *  a screen reader reads it, with no tooltip machinery of ours in between. */
-  private bar(x: number, y: number, w: number, h: number, label: string): string {
-    return `<rect x="${round2(x)}" y="${round2(y)}" width="${round2(w)}" height="${round2(h)}"><title>${esc(label)}</title></rect>`;
+   *  a screen reader reads it, with no tooltip machinery of ours in between.
+   *
+   *  `attrs` is interpolated raw into the tag and defaults to nothing, so the projects chart keeps
+   *  calling this unchanged. It is for attributes THIS FILE writes (the day chart's data-day-start),
+   *  never for anything that came off a transcript: everything from outside goes through esc, and a
+   *  raw hook wide enough to take a caller's string is only safe while every caller is here. */
+  private bar(x: number, y: number, w: number, h: number, label: string, attrs = ''): string {
+    return `<rect x="${round2(x)}" y="${round2(y)}" width="${round2(w)}" height="${round2(h)}"${attrs}><title>${esc(label)}</title></rect>`;
   }
 
   /** A project's name, drawn over its own bar rather than measured and given a solid backing rect.

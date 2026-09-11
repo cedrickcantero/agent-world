@@ -35,8 +35,9 @@ function harness(sessions: SessionSummary[] = [], unreadable = 0) {
   const store = new Store({ send: (m) => sent.push(m) });
   if (sessions.length || unreadable) store.apply({ type: 'history:sessions', sessions, unreadable });
   const onOpenSession = vi.fn();
-  const panel = new HistoryPanel(root, store, onOpenSession, () => NOW);
-  return { root, store, events: store.events, sent, onOpenSession, panel };
+  const onReplayDay = vi.fn();
+  const panel = new HistoryPanel(root, store, onOpenSession, onReplayDay, () => NOW);
+  return { root, store, events: store.events, sent, onOpenSession, onReplayDay, panel };
 }
 
 const tab = (root: HTMLElement, name: string) => (root.querySelector(`[data-tab="${name}"]`) as HTMLElement).click();
@@ -349,6 +350,72 @@ describe('HistoryPanel stats tab', () => {
   // something it does not. The heading above it must go quiet along with it, or a title with no
   // chart under it reads as a broken panel. The projects chart is unaffected: perProject counts
   // every indexed session regardless of when it ran.
+  // The way into replay. The bar carries the local midnight it covers (perDay's `start`), because
+  // the label it displays has no year in it to parse a date back out of.
+  it('clicking a day bar with sessions in it asks to replay that day', () => {
+    const { root, panel, onReplayDay } = harness([summary({ endedAt: NOW - DAY })]);
+    panel.toggle();
+    tab(root, 'stats');
+    // Selected by its OWN timestamp rather than by taking the first rect carrying the attribute.
+    // Every bar carries it now (see the test below for why), so "the first one" is the oldest bar
+    // in the window, not the day this test is about.
+    const yesterday = new Date(NOW - DAY).setHours(0, 0, 0, 0);
+    const bar = root.querySelector(`[data-chart="days"] rect[data-day-start="${yesterday}"]`) as SVGElement;
+    bar.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    expect(onReplayDay).toHaveBeenCalledTimes(1);
+    // Yesterday's local midnight: NOW is midday, and the session ended a day before it.
+    expect(onReplayDay).toHaveBeenCalledWith(yesterday);
+  });
+
+  // A bar's count is perDay's, which buckets a session on the day it ENDED. The replay timeline
+  // selects by OVERLAP instead, so a zero-count bar is not an empty day: on the real corpus on this
+  // machine 40 of 121 sessions cross a local midnight, and ten of the last thirty days have a count
+  // of zero while 2 to 9 sessions were running inside them (2026-08-19 answers with 8 ghosts and
+  // 374 changes). Refusing to open one hid a third of the real days behind a bar the chart drew as
+  // empty, which is the very error the spec names for the server side and part 1 fixed there.
+  //
+  // The zero day is picked by POSITION rather than by the absence of the attribute (the oldest bar
+  // in a 30 day window holding one session from yesterday), so this asserts the day the OLD rule
+  // refused, not merely some day that happens to carry the attribute.
+  it('clicking a day bar with no sessions in it still starts a replay, because the count is by end date and replay is by overlap', () => {
+    const { root, panel, onReplayDay } = harness([summary({ endedAt: NOW - DAY })]);
+    panel.toggle();
+    tab(root, 'stats');
+    const bars = [...root.querySelectorAll('[data-chart="days"] rect')];
+    expect(bars).toHaveLength(30);
+    expect(bars[0].querySelector('title')?.textContent).toContain(': 0');
+    bars[0].dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    expect(onReplayDay).toHaveBeenCalledTimes(1);
+    // The oldest bar of a 30 day window ending today: 29 days before today's local midnight.
+    const oldest = new Date(NOW);
+    oldest.setHours(0, 0, 0, 0);
+    oldest.setDate(oldest.getDate() - 29);
+    expect(onReplayDay).toHaveBeenCalledWith(oldest.getTime());
+  });
+
+  // The same claim from the markup's side rather than the click's, so a future edit that drops the
+  // attribute back onto only the busy days fails here even if the click handler is left alone. Real
+  // reason, again: ten of this machine's last thirty days are drawn at zero while sessions were
+  // running through them, and every one of those bars has to be a way in.
+  it('puts a day start on every bar, including the ones drawn at zero height', () => {
+    const { root, panel } = harness([summary({ endedAt: NOW - DAY })]);
+    panel.toggle();
+    tab(root, 'stats');
+    const bars = [...root.querySelectorAll('[data-chart="days"] rect')];
+    expect(bars).toHaveLength(30);
+    expect(bars.every((b) => (b as HTMLElement).dataset.dayStart)).toBe(true);
+  });
+
+  // The bars are drawn by the same private helper the projects chart uses, which grew an attribute
+  // hook for this. The projects chart must not have picked one up along the way: a project bar is
+  // not a day and carries no instant.
+  it('leaves the projects chart bars without a day start', () => {
+    const { root, panel } = harness([summary({ endedAt: NOW - DAY })]);
+    panel.toggle();
+    tab(root, 'stats');
+    expect(root.querySelectorAll('[data-chart="projects"] rect[data-day-start]')).toHaveLength(0);
+  });
+
   it('omits the sessions-per-day heading, but keeps the projects chart, when every session is over 30 days old', () => {
     const { root, panel } = harness([summary({ sessionId: 'old', project: 'demo', startedAt: NOW - 40 * DAY, endedAt: NOW - 40 * DAY + 1000 })]);
     panel.toggle();

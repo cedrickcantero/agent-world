@@ -183,6 +183,28 @@ describe('DeskLayer', () => {
     expect((root.querySelector('.ov.desk') as HTMLElement).title).toBe('/w/a/api');
   });
 
+  // Whether a desk reads as occupied is a fact about the agent list, and replay swaps which list
+  // that is. Reading state.agents here lit the nameplates up for the sessions running RIGHT NOW
+  // while you watched a past day, and left the desks that day's agents were sitting at reading
+  // empty: the world and the desks disagreeing about the same office.
+  it('reads occupancy from the replayed day, not from the sessions running now', () => {
+    const store = new Store();
+    store.state = stateWith([desk({ id: '/w/p1' }), desk({ id: '/w/p2', name: 'p2', path: '/w/p2', position: { x: 96, y: 32 } })],
+      [agent({ id: 'live', cwd: '/w/p1' })]);
+    const { root, overlay } = newOverlay();
+    new DeskLayer(fakeScene(), store, overlay);
+    const cls = () => [...root.querySelectorAll('.ov.desk')].map((e) => e.className);
+    expect(cls()[0]).toContain('occupied');
+    expect(cls()[1]).not.toContain('occupied');
+
+    // A past day in which the OTHER project was the busy one.
+    const ghost = agent({ id: 'g1', cwd: '/w/p2', startedAt: 1_000, lastActivityAt: 9_000 });
+    store.replay = { timeline: { from: 1_000, to: 9_000, agents: [ghost], changes: [], unreadable: 0 }, from: 1_000, to: 9_000, cursor: 5_000, playing: false };
+    store.setCursor(5_000);
+    expect(cls()[0]).not.toContain('occupied');
+    expect(cls()[1]).toContain('occupied');
+  });
+
   it('removes its overlay items on destroy, the same ones sync() adds', () => {
     const store = new Store();
     store.state = stateWith([desk({ id: '/w/p1' }), desk({ id: '/w/p2', name: 'p2', path: '/w/p2', position: { x: 96, y: 32 } })]);
