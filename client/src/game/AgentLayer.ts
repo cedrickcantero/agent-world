@@ -119,9 +119,22 @@ export class AgentLayer {
     // what the rest of the world (the minimap, WorldScene's own clock) is showing.
     const agents = this.store.agentsForRender();
     const live = new Set(agents.map((a) => a.id));
-    for (const id of [...this.sprites.keys()]) if (!live.has(id)) this.remove(id);
+    // Entering or leaving replay is not the same event as a session ending, and it must not be
+    // animated like one. remove() walks a departing sprite off the edge and holds its label until
+    // that tween lands, which is right for an agent that finished: you see it go. Here the whole
+    // cast is being swapped for a different day's, so ten agents set off walking at once and ten
+    // labels sat frozen at their old seats on top of the ghosts, seventeen labels for seven
+    // figures. Nothing is leaving. The world you are looking at changed.
+    const mode = this.store.replay !== null;
+    const swapped = mode !== this.replayMode;
+    this.replayMode = mode;
+    for (const id of [...this.sprites.keys()]) if (!live.has(id)) this.remove(id, swapped);
     for (const a of agents) this.upsert(a);
   }
+
+  /** Whether the last sync drew ghosts, so the next one can tell a world swap from an ordinary
+   *  arrival or departure. */
+  private replayMode = false;
 
   private upsert(a: Agent) {
     let s = this.sprites.get(a.id);
@@ -158,7 +171,7 @@ export class AgentLayer {
     this.refreshOverlay(s);
   }
 
-  private remove(id: string) {
+  private remove(id: string, immediate = false) {
     const s = this.sprites.get(id);
     if (!s) return;
     this.sprites.delete(id);
@@ -171,6 +184,12 @@ export class AgentLayer {
     // and the sprite is destroyed, so a departing agent doesn't lose its label mid-walk. Guard
     // the eventual removal with shouldRemoveOverlay so a stale callback (the id reappeared while
     // this sprite was still walking out) does not delete the newer sprite's overlay item.
+    // A world swap takes both away now, with no walk and no tween to wait on. See sync().
+    if (immediate) {
+      s.destroy();
+      this.overlay.remove(id);
+      return;
+    }
     s.leave(this.edgeFor(s.agent), () => {
       if (shouldRemoveOverlay(s, this.sprites.get(id))) this.overlay.remove(id);
     });

@@ -101,6 +101,30 @@ function fakeScene() {
   return scene;
 }
 
+/**
+ * The same scene with tweens that do NOT land straight away, which is the only shape in which the
+ * world-swap tests below mean anything.
+ *
+ * fakeScene above calls onComplete synchronously inside tweens.add, so a sprite asked to walk off
+ * the edge is destroyed and its label removed before add() has even returned. That makes the
+ * walk-out path and the immediate path indistinguishable, and a test written against it passes
+ * whichever one the code takes. In a browser the walk lasts up to 2500ms, which is exactly how ten
+ * live labels ended up sitting frozen on top of seven ghosts. Here the pending onComplete is held
+ * so the test can assert on the state a real user would actually be looking at.
+ */
+function slowScene() {
+  const scene = fakeScene();
+  const pending: (() => void)[] = [];
+  scene.tweens = {
+    add: (cfg: any) => {
+      if (cfg.onComplete) pending.push(() => { cfg.targets.x = cfg.x; cfg.targets.y = cfg.y; cfg.onComplete(); });
+      return { stop() {} };
+    },
+  };
+  scene.settleTweens = () => { const due = pending.splice(0); for (const run of due) run(); };
+  return scene;
+}
+
 const made: HTMLElement[] = [];
 afterEach(() => { for (const el of made) el.remove(); made.length = 0; });
 
@@ -154,6 +178,58 @@ describe('AgentLayer replay: which agents get sprites', () => {
 
     store.apply({ type: 'agent:remove', id: 'g1' });
     expect([...layer.sprites.keys()]).toEqual(['g1']);
+  });
+
+  // Found by running it, not by a test: seventeen labels for seven figures. Entering replay took
+  // the live sprites away through the walk-out path, which holds each label on screen until the
+  // departure tween lands, so ten live labels sat frozen at their old seats on top of the ghosts.
+  // Asserted on the OVERLAY rather than the sprite map, because the sprite map was already right:
+  // the labels are a separate lifetime and only they were wrong.
+  it('takes the live labels away the moment replay opens, with no walk out', () => {
+    const store = new Store();
+    // Seated well away from edgeFor()'s spawn point on purpose. The module's liveAgent fixture
+    // sits exactly on it so the initial walkTo takes its synchronous under-one-pixel branch, and a
+    // sprite that is already at the edge also LEAVES without a tween, which would hide the very
+    // difference these two tests exist to measure.
+    const away = { position: { x: TILE * 9.5, y: 300 } };
+    store.state = { ...store.state, agents: [liveAgent('live1', away), liveAgent('live2', away)] };
+    const { root, overlay } = newOverlay();
+    const scene = slowScene();
+    const layer = new AgentLayer(scene, store, overlay);
+    // Let the arrival walk land first. A sprite is created at the edge and walks in, so until that
+    // tween completes it is still standing ON the edge, and leaving from there is a zero distance
+    // move that AgentSprite completes synchronously: the difference under test would vanish.
+    scene.settleTweens();
+    const names = () => [...root.querySelectorAll('.ov')].map((e) => (e.textContent || '').trim());
+    expect(names()).toHaveLength(2);
+
+    store.replay = replayAt(timeline([ghost('g1')], []));
+    store.setCursor(store.replay.from);
+    expect([...layer.sprites.keys()]).toEqual(['g1']);
+    // One label, for the one ghost. No leftovers from the live world underneath it.
+    expect(names()).toHaveLength(1);
+    expect(names()[0]).toContain('g1');
+  });
+
+  it('takes the ghost labels away again the moment replay closes', () => {
+    const store = new Store();
+    store.state = { ...store.state, agents: [liveAgent('live1')] };
+    // Same reasoning as the test above, for the ghosts this time: a ghost already standing on the
+    // edge would leave without a tween and the two paths would look identical.
+    store.replay = replayAt(timeline([ghost('g1', { position: { x: TILE * 9.5, y: 100 } }), ghost('g2', { position: { x: TILE * 11.5, y: 100 } })], []));
+    const { root, overlay } = newOverlay();
+    const scene = slowScene();
+    const layer = new AgentLayer(scene, store, overlay);
+    // Same reason as the test above: the ghosts have to finish arriving before the swap, or they
+    // are standing on the edge and leave it without a tween.
+    scene.settleTweens();
+    const names = () => [...root.querySelectorAll('.ov')].map((e) => (e.textContent || '').trim());
+    expect(names()).toHaveLength(2);
+
+    store.exitReplay();
+    expect([...layer.sprites.keys()]).toEqual(['live1']);
+    expect(names()).toHaveLength(1);
+    expect(names()[0]).toContain('live1');
   });
 
   it('leaving replay restores the live agents sprites and removes the ghosts', () => {

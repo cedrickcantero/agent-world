@@ -158,6 +158,11 @@ html, body { margin: 0; height: 100%; background: #07080c; color: #cfd3dc; font-
    A zero-count day is not an empty day, since a bar counts sessions that ENDED that day while a
    replay selects the ones that were RUNNING. */
 .history-chart rect[data-day-start] { cursor: pointer; }
+/* The hit rect must not be PAINTED. `.history-chart rect` above sets a fill, and a stylesheet
+   rule beats the fill="transparent" presentation attribute on the element, so without this every
+   day rendered as a full height bar and the chart claimed every day was the busiest day. Caught by
+   looking at it, not by a test: the markup and the geometry were both right. */
+.history-chart rect.history-day-hit { fill: transparent; }
 /* The drawn bars take no pointer events, so the transparent hit rect underneath always receives
    the click. Without this a TALL bar covers the middle of its own hit rect and swallows the click
    that was meant for it, which is the same class of bug as the zero-height one above, just at the

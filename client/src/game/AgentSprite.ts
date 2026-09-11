@@ -70,6 +70,15 @@ export class AgentSprite {
     });
   }
 
+  /** Gone now, with no walk and nothing to wait for. The tween is stopped first: leaving one
+   *  running against a destroyed sprite means its onUpdate calls refreshBody on nothing. Used when
+   *  the world itself is swapped (entering or leaving replay), where the agent is not departing and
+   *  animating it off the edge would be describing something that did not happen. */
+  destroy() {
+    this.tween?.stop();
+    this.sprite.destroy();
+  }
+
   leave(edge: { x: number; y: number }, onDone: () => void) {
     if (this.sprite.body) this.sprite.body.enable = false;
     this.walkTo(edge.x, edge.y, () => { this.sprite.destroy(); onDone(); });
