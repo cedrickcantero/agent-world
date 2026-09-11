@@ -80,6 +80,10 @@ html, body { margin: 0; height: 100%; background: #07080c; color: #cfd3dc; font-
 #topbar .brand { color: #fff; font-weight: 700; letter-spacing: .08em; }
 #topbar .pill { padding: 2px 8px; border-radius: 10px; background: #161a26; }
 #topbar .pill.warn { background: #5a2a2a; color: #ffb4b4; }
+/* The counts beside this one describe a PAST day, not the world as it stands, so the bar has to
+   say which it is: the three pills it replaces look exactly like live ones. Coloured like the
+   replay bar rather than like the warning pill, because nothing is wrong. */
+#topbar .pill.replaying { background: #23304a; color: #9fc2ff; }
 #topbar button.pill.attention { background: #4a3a1e; color: #ffd166; border: 1px solid #6a552c; cursor: pointer; font: inherit; }
 #topbar .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 5px; }
 #topbar .dot.working { background: #8fe388; } #topbar .dot.waiting { background: #ffd166; } #topbar .dot.idle { background: #8f97ab; }

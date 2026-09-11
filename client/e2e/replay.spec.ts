@@ -122,6 +122,27 @@ test('the world swaps the live agent for the replayed one, and swaps it back on 
   await expect.poll(() => spriteIds(page)).toEqual(['sess1']);
 });
 
+// The top bar used to keep describing today while the world showed a past day: live status counts
+// sitting over a set of ghosts. It cannot count the ghosts BY STATUS either, since the server gives
+// every one of them 'idle' by construction, which would report any past day as entirely idle.
+test('the top bar describes the replayed day rather than today, and goes back on close', async ({ page }) => {
+  await ready(page);
+  const topbar = page.locator('#topbar');
+  await expect(topbar).toContainText('working');
+  await expect(topbar).not.toContainText('replaying');
+
+  await replayToday(page);
+  await expect(page.locator('.replay-scrub')).toBeVisible();
+  await expect(topbar).toContainText('replaying');
+  await expect(topbar).toContainText('that day');
+  // No live status pills left over beside the replay ones.
+  await expect(topbar).not.toContainText('working');
+
+  await page.locator('[data-replay-close]').click();
+  await expect(topbar).not.toContainText('replaying');
+  await expect(topbar).toContainText('working');
+});
+
 test('scrubbing into the ghost activity walks it away from its seat', async ({ page }) => {
   await ready(page);
   await replayToday(page);

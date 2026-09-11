@@ -2,7 +2,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { resolveProjectFilter, TopBar } from './topbar.js';
 import { Store } from '../state/store.js';
-import type { Desk, WorldEvent, WorldState } from '@agent-world/shared';
+import type { Agent, Desk, WorldEvent, WorldState } from '@agent-world/shared';
 
 describe('resolveProjectFilter', () => {
   it('keeps the selected project when it still has agents', () => {
@@ -283,5 +283,124 @@ describe('TopBar: history button', () => {
     expect(onToggleHistory).toHaveBeenCalledTimes(1);
     bar.destroy();
     root.remove();
+  });
+});
+
+describe('TopBar: replay', () => {
+  const agent = (id: string, over: Partial<Agent> = {}): Agent => ({
+    id, kind: 'session', name: id, project: 'p', cwd: '/w/p', startedAt: 0, lastActivityAt: 0,
+    status: 'working', tail: [], tasks: [], messageable: false, owned: false, spriteIndex: 0,
+    position: { x: 0, y: 0 }, ...over,
+  });
+  const T0 = Date.parse('2026-08-13T00:00:00.000Z');
+  const T1 = T0 + 86_400_000;
+  const ghost = (id: string, startedAt: number, endedAt: number): Agent =>
+    agent(id, { status: 'idle', startedAt, lastActivityAt: endedAt });
+
+  const harness = () => {
+    const root = document.createElement('div');
+    document.body.appendChild(root);
+    const store = new Store();
+    const bar = new TopBar(root, store, () => {});
+    store.apply({ type: 'agent:upsert', agent: agent('live1') });
+    store.apply({ type: 'agent:upsert', agent: agent('live2', { status: 'waiting' }) });
+    return { root, store, bar };
+  };
+
+  it('counts the live world when replay is closed', () => {
+    const { root, bar } = harness();
+    expect(root.textContent).toContain('1 working');
+    expect(root.textContent).toContain('1 waiting');
+    expect(root.textContent).not.toContain('replaying');
+    bar.destroy(); root.remove();
+  });
+
+  // The whole point: the counts used to keep describing today while the world showed a past day.
+  it('describes the replayed day instead of today while replay is open', () => {
+    const { root, store, bar } = harness();
+    store.requestReplay(T0, T1);
+    store.apply({ type: 'replay:timeline', timeline: {
+      from: T0, to: T1, unreadable: 0, changes: [],
+      agents: [ghost('g1', T0, T0 + 3_600_000), ghost('g2', T0, T1), ghost('g3', T0 + 7_200_000, T1)],
+    } });
+
+    // Two of that day's three sessions had started by the opening instant.
+    expect(root.textContent).toContain('replaying');
+    expect(root.textContent).toContain('2 here');
+    expect(root.textContent).toContain('3 that day');
+    // And nothing left over from the live world.
+    expect(root.textContent).not.toContain('1 working');
+    expect(root.textContent).not.toContain('1 waiting');
+    bar.destroy(); root.remove();
+  });
+
+  it('follows the playhead, so the count is of that instant and not of the day', () => {
+    const { root, store, bar } = harness();
+    store.requestReplay(T0, T1);
+    store.apply({ type: 'replay:timeline', timeline: {
+      from: T0, to: T1, unreadable: 0, changes: [],
+      agents: [ghost('g1', T0, T0 + 3_600_000), ghost('g2', T0, T1), ghost('g3', T0 + 7_200_000, T1)],
+    } });
+    expect(root.textContent).toContain('2 here');
+
+    // Three hours in: the first has ended and the third has started.
+    store.setCursor(T0 + 10_800_000);
+    expect(root.textContent).toContain('2 here');
+    // Ninety minutes in: only the long one is still running.
+    store.setCursor(T0 + 5_400_000);
+    expect(root.textContent).toContain('1 here');
+    bar.destroy(); root.remove();
+  });
+
+  // Every ghost carries status 'idle' from the server by construction, so counting by status would
+  // report any past day, however busy, as entirely idle. Three pills, all confidently wrong.
+  it('never reports the replayed day by status', () => {
+    const { root, store, bar } = harness();
+    store.requestReplay(T0, T1);
+    store.apply({ type: 'replay:timeline', timeline: {
+      from: T0, to: T1, unreadable: 0, changes: [],
+      agents: [ghost('g1', T0, T1), ghost('g2', T0, T1)],
+    } });
+    expect(root.textContent).not.toContain('idle');
+    expect(root.textContent).not.toContain('working');
+    bar.destroy(); root.remove();
+  });
+
+  it('shows nobody here, and the day still empty, while the timeline is loading', () => {
+    const { root, store, bar } = harness();
+    store.requestReplay(T0, T1);
+    expect(root.textContent).toContain('replaying');
+    expect(root.textContent).toContain('0 here');
+    expect(root.textContent).toContain('0 that day');
+    bar.destroy(); root.remove();
+  });
+
+  it('goes back to the live counts when replay closes', () => {
+    const { root, store, bar } = harness();
+    store.requestReplay(T0, T1);
+    store.apply({ type: 'replay:timeline', timeline: {
+      from: T0, to: T1, unreadable: 0, changes: [], agents: [ghost('g1', T0, T1)],
+    } });
+    expect(root.textContent).toContain('replaying');
+
+    store.exitReplay();
+    expect(root.textContent).not.toContain('replaying');
+    expect(root.textContent).toContain('1 working');
+    expect(root.textContent).toContain('1 waiting');
+    bar.destroy(); root.remove();
+  });
+
+  // Deliberately still live. It is the only always-visible sign that a real session needs you, and
+  // replay is something you watch while work carries on underneath. Unlike a ghost's needs-you
+  // badge it points at no figure in the replayed world, so it cannot be misread as describing it.
+  it('keeps counting today\'s unread events while replay is open', () => {
+    const { root, store, bar } = harness();
+    store.events.add({ id: 'e1', kind: 'permission:requested', agentId: 'live1', at: Date.now(), text: 'x' } as unknown as WorldEvent);
+    expect(root.textContent).toContain('1 needs you');
+
+    store.requestReplay(T0, T1);
+    expect(root.textContent).toContain('replaying');
+    expect(root.textContent).toContain('1 needs you');
+    bar.destroy(); root.remove();
   });
 });

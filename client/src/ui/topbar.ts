@@ -78,8 +78,13 @@ export class TopBar {
 
   private render() {
     const s = this.store.state;
-    const count = (st: string) => s.agents.filter((a) => a.status === st).length;
-    const projects = [...new Set(s.agents.map((a) => a.project))].sort();
+    const replay = this.store.replay;
+    // The agents the WORLD is drawing, which is the live set normally and the replayed day's ghosts
+    // while replay is open. Same accessor AgentLayer, Minimap and DeskLayer read through, so the bar
+    // cannot end up describing a different office from the one on screen.
+    const shown = this.store.agentsForRender();
+    const count = (st: string) => shown.filter((a) => a.status === st).length;
+    const projects = [...new Set(shown.map((a) => a.project))].sort();
     // The select's live value is no longer read back from the DOM (that would break the
     // skip-when-unchanged optimization below, and the field itself gets replaced on every real
     // change anyway): selectedProject is the single source of truth, kept in sync by the change
@@ -95,9 +100,10 @@ export class TopBar {
     const attention = this.store.events.unread();
     const html = `
       <span class="brand">AGENT WORLD</span>
+      ${replay ? this.replayPills(shown.length, replay.timeline?.agents.length ?? 0) : `
       <span class="pill"><i class="dot working"></i>${count('working')} working</span>
       <span class="pill"><i class="dot waiting"></i>${count('waiting')} waiting</span>
-      <span class="pill"><i class="dot idle"></i>${count('idle')} idle</span>
+      <span class="pill"><i class="dot idle"></i>${count('idle')} idle</span>`}
       ${s.desks.length ? `<span class="pill">${s.desks.length} ${s.desks.length === 1 ? 'project' : 'projects'}</span>` : ''}
       ${s.vaults.map((v) => `<span class="pill">${esc(v.name)} ${v.noteCount}</span>`).join('')}
       ${s.parseFailures ? `<span class="pill warn">${s.parseFailures} parse failures</span>` : ''}
@@ -114,5 +120,30 @@ export class TopBar {
     if (html === this.lastHtml) return;
     this.el.innerHTML = html;
     this.lastHtml = html;
+  }
+
+  /**
+   * What the three status pills become while replay is open.
+   *
+   * NOT working/waiting/idle counted over the ghosts, which is the obvious change and the wrong
+   * one. The server gives every ghost `status: 'idle'` on purpose, because a transcript does not
+   * record a status and idle is the one value that does not make the sprite layer fade it (see
+   * ghostFor in server/src/replay/timeline.ts). Counting by status would therefore report any past
+   * day, however busy, as entirely idle: three pills, all confidently wrong.
+   *
+   * So the bar reports what replay actually knows: how many of that day's agents were present at
+   * the instant on the playhead, out of how many ran across the whole day. `here` changes as the
+   * playhead moves, which is the point, and it is 0 while the timeline is still loading.
+   *
+   * The attention pill is deliberately NOT swapped out and still counts today's unread events. It
+   * is the only always-visible sign that a live session needs you, replay is something you watch
+   * while real work carries on underneath, and unlike a ghost's needs-you badge it is not attached
+   * to any figure in the replayed world, so it cannot be misread as describing that day.
+   */
+  private replayPills(here: number, thatDay: number): string {
+    return `
+      <span class="pill replaying">replaying</span>
+      <span class="pill"><i class="dot idle"></i>${here} here</span>
+      <span class="pill">${thatDay} that day</span>`;
   }
 }
